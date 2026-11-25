@@ -1,0 +1,10 @@
+{
+  "name": "text-to-model-root",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "frontend:dev": "npm --prefix src/frontend run dev",
+    "frontend:build": "npm --prefix src/frontend run build",
+    "dev": "npm --prefix src/frontend run dev"
+  }
+}

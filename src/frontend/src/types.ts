@@ -1,0 +1,90 @@
+export interface DocumentRecord {
+  id: string
+  filename: string
+  state: string
+  version?: number
+  built_version?: number | null
+  parsed?: boolean
+  passage_count?: number
+  queued?: boolean
+  timestamp?: string
+}
+
+export interface CandidateNode {
+  name: string
+  type: string
+  facts: Array<{ text: string; provenance?: string[] } | string>
+  keywords: string[]
+  invariants: string[]
+  [key: string]: unknown
+}
+
+export interface HeldOutItem {
+  draft_id: string
+  batch_id: string
+  document_id: string
+  candidate: CandidateNode
+  critiques: string[]
+}
+
+export interface HeldOutResponse {
+  items: HeldOutItem[]
+  next: string | null
+}
+
+export interface ApprovalPayload {
+  reviewer: string
+  edits?: {
+    name?: string
+    type?: string
+    facts?: Array<{ text: string; provenance?: string[] } | string>
+    keywords?: string[]
+    invariants?: string[]
+  } | null
+}
+
+export interface MapCandidate {
+  id?: string
+  node_id?: string
+  name: string
+  type?: string
+  score?: number
+  scores?: {
+    facts?: number
+    keywords?: number
+    semantics?: number
+    invariants?: number
+  }
+  facts?: string[]
+  keywords?: string[]
+  invariants?: string[]
+  verification?: string
+  cosine?: number
+  [key: string]: unknown
+}
+
+export interface MapSignals {
+  keywords?: string[]
+  invariants?: string[]
+  facts?: string[]
+}
+
+export interface MapRequest {
+  id: string
+  state: 'Received' | 'InProgress' | 'Mapped' | 'NoMatch' | 'Resolved' | 'Failed' | string
+  input: string
+  signals?: MapSignals | null
+  candidates: MapCandidate[] | null
+}
+
+export interface LogEntry {
+  id: string
+  timestamp: string
+  method: string
+  url: string
+  status?: number
+  durationMs?: number
+  requestBody?: unknown
+  responseBody?: unknown
+  error?: string
+}

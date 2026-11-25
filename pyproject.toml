@@ -1,0 +1,74 @@
+[project]
+name = "kg"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-multipart>=0.0.9",
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.2",
+    "alembic>=1.13",
+    "httpx>=0.27",
+    "anthropic>=1.0",
+    "pypdf>=7.1.1",
+]
+
+[project.optional-dependencies]
+# The worker's local models (D7, D8, A12). The API image does not install them.
+ml = ["sentence-transformers>=3.0", "bert-score>=0.3.13", "transformers>=4.40", "torch>=2.2"]
+
+[dependency-groups]
+dev = ["pytest>=8", "import-linter>=2.1"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kg"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
+markers = ["models: needs the real local models (pip install '.[ml]'); run with KG_REAL_MODELS=1"]
+
+[tool.importlinter]
+root_package = "kg"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Top-level layers"
+type = "layers"
+layers = [
+    "kg.api | kg.worker",
+    "kg.mapping | kg.construction",
+    "kg.graph",
+    "kg.intake",
+    "kg.semantic",
+    "kg.shared",
+]
+
+[[tool.importlinter.contracts]]
+name = "Module layers"
+type = "layers"
+containers = ["kg.intake", "kg.construction", "kg.graph", "kg.mapping"]
+layers = ["(public)", "infrastructure", "application", "domain"]
+exhaustive = false
+
+[[tool.importlinter.contracts]]
+name = "Domains import only shared"
+type = "forbidden"
+source_modules = ["kg.intake.domain", "kg.construction.domain", "kg.graph.domain", "kg.mapping.domain"]
+forbidden_modules = ["sqlalchemy", "psycopg", "fastapi", "httpx", "kg.semantic", "kg.api", "kg.worker"]
+
+[[tool.importlinter.contracts]]
+name = "Modules talk only through public.py"
+type = "forbidden"
+source_modules = ["kg.construction", "kg.mapping"]
+forbidden_modules = [
+    "kg.intake.domain", "kg.intake.application", "kg.intake.infrastructure",
+    "kg.graph.domain", "kg.graph.application", "kg.graph.infrastructure",
+]
+allow_indirect_imports = true

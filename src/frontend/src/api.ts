@@ -1,0 +1,250 @@
+import { ApprovalPayload, DocumentRecord, HeldOutResponse, LogEntry, MapRequest } from './types'
+
+let apiBaseUrl = '' // Empty uses Vite proxy directly, or custom e.g. http://localhost:8000
+const logListeners: Array<(entry: LogEntry) => void> = []
+
+export function setApiBaseUrl(url: string) {
+  apiBaseUrl = url.trim().replace(/\/$/, '')
+}
+
+export function getApiBaseUrl(): string {
+  return apiBaseUrl
+}
+
+export function addLogListener(listener: (entry: LogEntry) => void) {
+  logListeners.push(listener)
+  return () => {
+    const idx = logListeners.indexOf(listener)
+    if (idx >= 0) logListeners.splice(idx, 1)
+  }
+}
+
+function broadcastLog(entry: LogEntry) {
+  logListeners.forEach((l) => {
+    try {
+      l(entry)
+    } catch (e) {
+      console.error('Error in log listener', e)
+    }
+  })
+}
+
+async function request<T>(
+  method: string,
+  path: string,
+  options: {
+    body?: BodyInit | null
+    json?: unknown
+    headers?: Record<string, string>
+  } = {}
+): Promise<T> {
+  const fullUrl = `${apiBaseUrl}${path}`
+  const start = performance.now()
+  const logId = Math.random().toString(36).substring(2, 9)
+
+  const headers: Record<string, string> = { ...(options.headers || {}) }
+  let body = options.body
+
+  if (options.json !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    body = JSON.stringify(options.json)
+  }
+
+  const reqLog: LogEntry = {
+    id: logId,
+    timestamp: new Date().toLocaleTimeString(),
+    method,
+    url: fullUrl,
+    requestBody: options.json ?? (body instanceof FormData ? '[FormData]' : undefined),
+  }
+
+  try {
+    const response = await fetch(fullUrl, {
+      method,
+      headers,
+      body,
+    })
+
+    const durationMs = Math.round(performance.now() - start)
+    const isJson = response.headers.get('content-type')?.includes('application/json')
+    let responseData: any = null
+
+    if (response.status === 204) {
+      responseData = null
+    } else if (isJson) {
+      responseData = await response.json()
+    } else {
+      responseData = await response.text()
+    }
+
+    reqLog.status = response.status
+    reqLog.durationMs = durationMs
+    reqLog.responseBody = responseData
+
+    if (!response.ok) {
+      const errorMsg =
+        responseData && typeof responseData === 'object' && responseData.detail
+          ? responseData.detail
+          : `HTTP ${response.status} ${response.statusText}`
+      reqLog.error = errorMsg
+      broadcastLog(reqLog)
+      throw new Error(errorMsg)
+    }
+
+    broadcastLog(reqLog)
+    return responseData as T
+  } catch (err: any) {
+    if (!reqLog.status) {
+      reqLog.durationMs = Math.round(performance.now() - start)
+      reqLog.error = err.message || 'Network error'
+      broadcastLog(reqLog)
+    }
+    throw err
+  }
+}
+
+// 1. Documents
+export async function getDocuments(): Promise<DocumentRecord[]> {
+  return request<DocumentRecord[]>('GET', '/documents')
+}
+
+export async function uploadDocument(file: File): Promise<{ id: string; state: string }> {
+  const formData = new FormData()
+  formData.append('file', file, file.name)
+  return request<{ id: string; state: string }>('POST', '/documents', {
+    body: formData,
+  })
+}
+
+export async function uploadDocumentText(filename: string, text: string): Promise<{ id: string; state: string }> {
+  const file = new File([text], filename, { type: 'text/plain' })
+  return uploadDocument(file)
+}
+
+export async function uploadNewVersion(
+  documentId: string,
+  file: File
+): Promise<{ id: string; state: string; queued: boolean }> {
+  const formData = new FormData()
+  formData.append('file', file, file.name)
+  return request<{ id: string; state: string; queued: boolean }>('PUT', `/documents/${documentId}`, {
+    body: formData,
+  })
+}
+
+export async function deleteDocument(documentId: string): Promise<void> {
+  return request<void>('DELETE', `/documents/${documentId}`)
+}
+
+// 2. Review
+export async function getHeldOut(after?: string, limit = 50): Promise<HeldOutResponse> {
+  const params = new URLSearchParams()
+  if (after) params.set('after', after)
+  if (limit) params.set('limit', limit.toString())
+  const qs = params.toString() ? `?${params.toString()}` : ''
+  return request<HeldOutResponse>('GET', `/review/held-out${qs}`)
+}
+
+export async function approveHeldOut(
+  draftId: string,
+  payload: ApprovalPayload
+): Promise<{ draft_id: string; state: string }> {
+  return request<{ draft_id: string; state: string }>('POST', `/review/${draftId}/approve`, {
+    json: payload,
+  })
+}
+
+export async function discardHeldOut(
+  draftId: string,
+  reviewer: string
+): Promise<{ draft_id: string; state: string }> {
+  return request<{ draft_id: string; state: string }>('POST', `/review/${draftId}/discard`, {
+    json: { reviewer },
+  })
+}
+
+// 3. Mapping
+export async function submitMap(text: string): Promise<{ id: string; state: string }> {
+  return request<{ id: string; state: string }>('POST', '/map', {
+    json: { text },
+  })
+}
+
+export async function getMapStatus(requestId: string): Promise<MapRequest> {
+  return request<MapRequest>('GET', `/map/${requestId}`)
+}
+
+export async function pingBackend(): Promise<boolean> {
+  try {
+    const res = await fetch(`${apiBaseUrl}/review/held-out?limit=1`)
+    return res.status === 200 || res.status === 404
+  } catch {
+    return false
+  }
+}
+
+// 4. Knowledge Graph
+export interface NodeTrace {
+  decision: string
+  decision_by: string
+  draft_id?: string
+  attempts_count: number
+  precision?: number
+  recall?: number
+  evidence_span?: string
+  critique?: string
+  history?: Array<{
+    attempt: number
+    p?: number
+    r?: number
+    critique?: string
+    span?: string
+  }>
+}
+
+export interface GraphNode {
+  id: string
+  name: string
+  type: string
+  state: string
+  verification: string
+  merged_into: string | null
+  aliases: string[]
+  keywords: string[]
+  invariants: string[]
+  facts: string[]
+  is_draft?: boolean
+  trace?: NodeTrace
+}
+
+export interface GraphRelation {
+  id: string
+  source: string
+  source_name: string
+  type: string
+  target: string
+  target_name: string
+  state: string
+}
+
+export interface GraphStats {
+  active_nodes: number
+  retired_nodes: number
+  active_relations: number
+  total_drafts: number
+  accepted_drafts?: number
+  held_out_drafts: number
+  edge_drafts?: number
+}
+
+export async function getGraphNodes(state = 'Active'): Promise<{ nodes: GraphNode[]; total: number }> {
+  return request<{ nodes: GraphNode[]; total: number }>('GET', `/graph/nodes?state=${state}`)
+}
+
+export async function getGraphRelations(): Promise<{ relations: GraphRelation[]; total: number }> {
+  return request<{ relations: GraphRelation[]; total: number }>('GET', '/graph/relations')
+}
+
+export async function getGraphStats(): Promise<GraphStats> {
+  return request<GraphStats>('GET', '/graph/stats')
+}

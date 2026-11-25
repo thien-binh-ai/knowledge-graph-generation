@@ -1,0 +1,36 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: kg
+      POSTGRES_PASSWORD: kg
+      POSTGRES_DB: kg
+    ports: ["5433:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "kg"]
+      interval: 2s
+      retries: 15
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+psycopg://kg:kg@db:5432/kg
+    ports: ["8000:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+  worker:
+    build:
+      context: .
+      args: {EXTRAS: "[ml]"}
+    command: ["python", "-m", "kg.worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://kg:kg@db:5432/kg
+      KG_LLM_BASE_URL: ${KG_LLM_BASE_URL:-http://host.docker.internal:11434/v1}
+      KG_LLM_MODEL: ${KG_LLM_MODEL:-qwen2.5:14b-instruct}
+      KG_LLM_API_KEY: ${KG_LLM_API_KEY:-}
+      HF_HOME: /models
+    volumes: ["models:/models"]  # Hugging Face model cache survives restarts
+    depends_on:
+      api: {condition: service_started}  # the api container runs the migrations
+
+volumes:
+  models:
