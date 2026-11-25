@@ -12,7 +12,7 @@ def revise_node_draft(uow: ConstructionUnitOfWork, intake, generator: Generator,
         draft.check_revisable()
         batch = uow.batches.get(draft.batch_id)
         system_prompt = uow.prompt.get().get(batch.prompt_version).text
-    passages = intake.passages(batch.document_id, batch.version_number, batch.passage_ids)
+    passages = intake.passages(batch.document_id, batch.version_number, draft.scope or batch.passage_ids)
     candidate = generator.revise(system_prompt, draft.candidate, draft.attempts[-1]["critique"], passages)
     with uow:
         draft = uow.node_drafts.get(draft_id)

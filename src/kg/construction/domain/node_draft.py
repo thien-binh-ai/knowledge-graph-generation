@@ -30,6 +30,7 @@ class NodeDraft:
     reviewed_at: str | None = None
     version: int = 0
     events: list[DomainEvent] = field(default_factory=list, repr=False)
+    scope: list[str] = field(default_factory=list)  # passage ids Agent 1 drafted it from; revisions see only these
 
     @property
     def candidate(self) -> dict:
@@ -45,8 +46,9 @@ class NodeDraft:
 
     # C6
     @classmethod
-    def generate(cls, id: str, batch_id: str, document_id: str, version_number: int, candidate: dict) -> "NodeDraft":
-        d = cls(id, batch_id, document_id, version_number, "Generated", [])
+    def generate(cls, id: str, batch_id: str, document_id: str, version_number: int, candidate: dict,
+                 scope: list[str] = ()) -> "NodeDraft":
+        d = cls(id, batch_id, document_id, version_number, "Generated", [], scope=list(scope))
         d._open(candidate)
         d._emit("NodeDraftGenerated", attempt=1)
         return d
@@ -67,8 +69,13 @@ class NodeDraft:
             self.state = "Accepted"
             self._emit("NodeDraftAccepted", **self._commit_data(span, "agent"))
         elif attempt >= settings.MAX_ATTEMPTS:
-            self.state = "HeldOut"  # case 16: review queue, not committed
-            self._emit("NodeDraftHeldOut", critique=critique)
+            if settings.AUTO_APPROVE and span:
+                # Auto-approve without requiring human review
+                self.state, self.reviewer, self.reviewed_at = "HumanApproved", "system:auto_approve", _now()
+                self._emit("NodeDraftHumanApproved", **self._commit_data(span, "auto_approve"), reviewer=self.reviewer)
+            else:
+                self.state = "HeldOut"  # case 16: review queue, not committed
+                self._emit("NodeDraftHeldOut", critique=critique)
         else:
             self.state = "Rejected"
             self._emit("NodeDraftRejected", attempt=attempt, critique=critique)
@@ -116,7 +123,7 @@ class NodeDraft:
 
     def to_data(self) -> dict:
         d = asdict(self)
-        return {k: d[k] for k in ("document_id", "version_number", "attempts", "reviewer", "reviewed_at")}
+        return {k: d[k] for k in ("document_id", "version_number", "attempts", "reviewer", "reviewed_at", "scope")}
 
 
 def _now() -> str:

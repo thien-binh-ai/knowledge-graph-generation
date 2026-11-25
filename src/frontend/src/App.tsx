@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react'
 import { DocumentManager } from './components/DocumentManager'
 import { GraphExplorer } from './components/GraphExplorer'
-import { MappingTester } from './components/MappingTester'
-import { Navbar } from './components/Navbar'
+import { MappingChat } from './components/MappingChat'
+import { Navbar, Tab } from './components/Navbar'
 import { ReviewQueue } from './components/ReviewQueue'
 import { DocumentRecord } from './types'
 
@@ -13,7 +13,7 @@ interface Toast {
 }
 
 export const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'documents' | 'review' | 'mapping' | 'graph'>('documents')
+  const [activeTab, setActiveTab] = useState<Tab>('documents')
   const [toasts, setToasts] = useState<Toast[]>([])
   const [heldOutCount, setHeldOutCount] = useState<number>(0)
 
@@ -44,32 +44,22 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div style={{ minHeight: '100vh', paddingBottom: '2rem' }}>
-      <Navbar
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        heldOutCount={heldOutCount}
-      />
+    <div className="app">
+      <Navbar activeTab={activeTab} setActiveTab={setActiveTab} heldOutCount={heldOutCount} />
 
-      <main className="container">
+      <main className={activeTab === 'mapping' ? 'container container-chat' : 'container'}>
         {activeTab === 'documents' && (
-          <DocumentManager
-            documents={documents}
-            setDocuments={setDocuments}
-            showToast={showToast}
-          />
+          <>
+            <DocumentManager documents={documents} setDocuments={setDocuments} showToast={showToast} />
+            {/* Held-out drafts live with their documents; the section shows only when something waits for review */}
+            <section className="review-section" hidden={heldOutCount === 0}>
+              <h2 className="section-title">Needs review <span className="nav-count">{heldOutCount}</span></h2>
+              <ReviewQueue showToast={showToast} onQueueUpdate={setHeldOutCount} />
+            </section>
+          </>
         )}
 
-        {activeTab === 'review' && (
-          <ReviewQueue
-            showToast={showToast}
-            onQueueUpdate={(count) => setHeldOutCount(count)}
-          />
-        )}
-
-        {activeTab === 'mapping' && (
-          <MappingTester showToast={showToast} />
-        )}
+        {activeTab === 'mapping' && <MappingChat showToast={showToast} />}
 
         {activeTab === 'graph' && (
           <GraphExplorer showToast={showToast} />
@@ -77,32 +67,9 @@ export const App: React.FC = () => {
       </main>
 
       {/* Floating Toast Alerts */}
-      <div
-        style={{
-          position: 'fixed',
-          top: '4.5rem',
-          right: '1.5rem',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '0.5rem',
-          zIndex: 100,
-        }}
-      >
+      <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={`badge ${
-              t.type === 'success' ? 'badge-green' : t.type === 'error' ? 'badge-red' : 'badge-blue'
-            }`}
-            style={{
-              padding: '0.6rem 1rem',
-              fontSize: '0.85rem',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
-              backdropFilter: 'blur(8px)',
-            }}
-          >
-            {t.message}
-          </div>
+          <div key={t.id} className={`toast toast-${t.type}`}>{t.message}</div>
         ))}
       </div>
     </div>

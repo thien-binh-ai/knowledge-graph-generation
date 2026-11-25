@@ -7,10 +7,11 @@ import {
   Info,
   RefreshCw,
   ShieldAlert,
+  Sparkles,
   UserCheck,
   XCircle,
 } from 'lucide-react'
-import { approveHeldOut, discardHeldOut, getHeldOut } from '../api'
+import { approveHeldOut, autoApproveAll, discardHeldOut, getHeldOut } from '../api'
 import { HeldOutItem } from '../types'
 
 interface ReviewQueueProps {
@@ -42,6 +43,20 @@ export const ReviewQueue: React.FC<ReviewQueueProps> = ({ showToast, onQueueUpda
   })
 
   const [actionInProgress, setActionInProgress] = useState<string | null>(null)
+  const [autoApproving, setAutoApproving] = useState(false)
+
+  const handleAutoApproveAll = async () => {
+    setAutoApproving(true)
+    try {
+      const res = await autoApproveAll()
+      showToast(`Auto-approved ${res.approved_count} draft(s) successfully`, 'success')
+      fetchHeldOut()
+    } catch (err: any) {
+      showToast(err.message || 'Auto-approval failed', 'error')
+    } finally {
+      setAutoApproving(false)
+    }
+  }
 
   const fetchHeldOut = async (after?: string) => {
     setLoading(true)
@@ -177,6 +192,16 @@ export const ReviewQueue: React.FC<ReviewQueueProps> = ({ showToast, onQueueUpda
               </div>
 
               <button
+                className="btn btn-primary btn-sm"
+                onClick={handleAutoApproveAll}
+                disabled={items.length === 0 || autoApproving}
+                title="Tự động approve tất cả các draft mà không cần duyệt thủ công"
+              >
+                <Sparkles size={14} className={autoApproving ? 'spinner' : ''} />
+                {autoApproving ? 'Đang duyệt...' : 'Tự động duyệt tất cả (Auto-Approve)'}
+              </button>
+
+              <button
                 className="btn btn-secondary btn-sm"
                 onClick={() => fetchHeldOut()}
                 disabled={loading}
@@ -296,7 +321,7 @@ export const ReviewQueue: React.FC<ReviewQueueProps> = ({ showToast, onQueueUpda
                   ) : (
                     selectedItem.critiques.map((c, i) => (
                       <div key={i} style={{ fontSize: '0.8rem', color: '#fcd34d', marginBottom: i < selectedItem.critiques.length - 1 ? '0.5rem' : 0 }}>
-                        • {c}
+                        • Attempt {i + 1}: {c ? `${c.kind}: ${c.detail}` : 'passed'}
                       </div>
                     ))
                   )}

@@ -57,8 +57,8 @@ def map_input(uow: MappingUnitOfWork, graph, embedder: Embedder, extractor: Sign
         # signals the input does not carry are left out instead of counting as 0
         weight = sum(settings.MAP_WEIGHTS[s] for s in scores)
         score = sum(settings.MAP_WEIGHTS[s] * v for s, v in scores.items()) / weight
-        candidates.append({"node_id": n["id"], "name": n["name"], "score": round(score, 4),
-                           "scores": {s: round(v, 4) for s, v in scores.items()}})
+        candidates.append({"node_id": n["id"], "name": n["name"], "type": n["type"], "facts": n["facts"][:5],
+                           "score": round(score, 4), "scores": {s: round(v, 4) for s, v in scores.items()}})
     with uow:
         request = uow.requests.get(request_id)
         request.resolve(signals, candidates)

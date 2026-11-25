@@ -70,6 +70,10 @@ class FakeJudge:
     def __init__(self, same=True):
         self._same, self.calls = same, []
 
+    def matches(self, candidate, nodes):
+        self.batches = getattr(self, "batches", 0) + 1  # one judge call per commit
+        return [self.same(candidate, n) for n in nodes]
+
     def same(self, candidate, node):
         self.calls.append((candidate["name"], node.name))
         return self._same(candidate, node) if callable(self._same) else self._same

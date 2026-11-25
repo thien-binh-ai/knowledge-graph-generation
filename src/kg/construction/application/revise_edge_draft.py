@@ -12,7 +12,7 @@ def revise_edge_draft(uow: ConstructionUnitOfWork, intake, generator: Generator,
         edge.check_revisable()
         batch = uow.batches.get(edge.batch_id)
         system_prompt = uow.prompt.get().get(batch.prompt_version).text
-    passages = intake.passages(batch.document_id, batch.version_number, batch.passage_ids)
+    passages = intake.passages(batch.document_id, batch.version_number, edge.scope or batch.passage_ids)
     new_type = generator.revise_edge(system_prompt, {"source": edge.source, "type": edge.type, "target": edge.target},
                                      edge.attempts[-1]["critique"], passages)
     with uow:

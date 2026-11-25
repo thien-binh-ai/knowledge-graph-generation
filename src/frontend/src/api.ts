@@ -154,6 +154,10 @@ export async function approveHeldOut(
   })
 }
 
+export async function autoApproveAll(): Promise<{ approved_count: number; draft_ids: string[] }> {
+  return request<{ approved_count: number; draft_ids: string[] }>('POST', '/review/auto-approve-all')
+}
+
 export async function discardHeldOut(
   draftId: string,
   reviewer: string

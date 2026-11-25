@@ -4,5 +4,6 @@ from kg.graph.domain.knowledge_node import KnowledgeNode
 
 
 class SameNodeJudge(Protocol):
-    def same(self, candidate: dict, node: KnowledgeNode) -> bool:
-        """LLM confirmation that a draft (name, type, facts) and an existing node are the same concept (A4)."""
+    def matches(self, candidate: dict, nodes: list[KnowledgeNode]) -> list[bool]:
+        """LLM confirmation, per node, that a draft (name, type, facts) and that existing node are the same
+        concept (A4). One call for all candidates: the cosine prefilter often lets many through."""

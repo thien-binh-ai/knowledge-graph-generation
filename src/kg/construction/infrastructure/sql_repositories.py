@@ -50,7 +50,7 @@ class SqlNodeDraftRepository(_Repo):
     def _load(self, r) -> NodeDraft:
         d = r.data
         return NodeDraft(str(r.id), str(r.batch_id), d["document_id"], d["version_number"], r.state, d["attempts"],
-                         d["reviewer"], d["reviewed_at"], r.version)
+                         d["reviewer"], d["reviewed_at"], r.version, scope=d.get("scope", []))
 
     def get(self, id):
         rows = self._rows("select * from node_drafts where id = :id", id=id)
@@ -67,7 +67,7 @@ class SqlEdgeDraftRepository(_Repo):
     def _load(self, r) -> EdgeDraft:
         d = r.data
         return EdgeDraft(str(r.id), str(r.batch_id), d["document_id"], d["version_number"], r.state,
-                         d["source"], d["target"], d["type"], d["attempts"], r.version)
+                         d["source"], d["target"], d["type"], d["attempts"], r.version, scope=d.get("scope", []))
 
     def get(self, id):
         rows = self._rows("select * from edge_drafts where id = :id", id=id)
@@ -85,7 +85,7 @@ class SqlEdgeDraftRepository(_Repo):
             "batch_id": e.batch_id, "state": e.state,
             "source_draft": e.source["draft_id"], "target_draft": e.target["draft_id"],
             "data": {"document_id": e.document_id, "version_number": e.version_number, "source": e.source,
-                     "target": e.target, "type": e.type, "attempts": e.attempts},
+                     "target": e.target, "type": e.type, "attempts": e.attempts, "scope": e.scope},
         })
 
 

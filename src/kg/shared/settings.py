@@ -1,6 +1,26 @@
 """Every threshold from analysis §2 is a setting (env var), read through this module so tests can patch it."""
 
 import os
+from pathlib import Path
+
+
+def _load_dotenv_if_present() -> None:
+    env_path = Path(".env")
+    if env_path.exists():
+        try:
+            with open(env_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line and not line.startswith("#") and "=" in line:
+                        k, v = line.split("=", 1)
+                        k, v = k.strip(), v.strip()
+                        if k and k not in os.environ:
+                            os.environ[k] = v
+        except Exception:
+            pass
+
+
+_load_dotenv_if_present()
 
 
 def _f(name: str, default: float) -> float:
@@ -10,6 +30,8 @@ def _f(name: str, default: float) -> float:
 DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql+psycopg:///kg")
 
 MAX_ATTEMPTS = int(_f("KG_MAX_ATTEMPTS", 3))  # A1, A7
+AUTO_APPROVE = os.environ.get("KG_AUTO_APPROVE", "false").lower() in ("true", "1", "yes")  # Auto approve held-out drafts without human review
+GENERATE_CHUNK = int(_f("KG_GENERATE_CHUNK", 30))  # passages per Agent 1 call; one reply cannot cover a whole PDF
 BERT_MIN_P = _f("KG_BERT_MIN_P", 0.90)  # A2
 BERT_MIN_R = _f("KG_BERT_MIN_R", 0.90)  # A2
 SPAN_MAX_SENTENCES = 3  # A3
@@ -25,11 +47,14 @@ MAP_WEIGHTS = {  # A18: equal by default
 }
 
 BERT_MODEL = os.environ.get("KG_BERT_MODEL", "microsoft/deberta-xlarge-mnli")  # A12
+BERT_DEVICE = os.environ.get("KG_BERT_DEVICE", "auto")  # auto | cuda | mps | cpu
 EMBED_MODEL = os.environ.get("KG_EMBED_MODEL", "intfloat/multilingual-e5-base")  # D8
 EMBED_DIM = 768  # D8: the vector(768) columns depend on it
 LLM_PROVIDER = os.environ.get("KG_LLM_PROVIDER", "anthropic")  # anthropic | openai (any compatible endpoint)
 CLAUDE_MODEL = os.environ.get("KG_CLAUDE_MODEL", "claude-opus-5-5")
-CLAUDE_EFFORT = os.environ.get("KG_CLAUDE_EFFORT", "medium")  # low | medium | high | xhigh | max
+CLAUDE_EFFORT = os.environ.get("KG_CLAUDE_EFFORT", "low")  # low | medium | high | xhigh | max; low: ~30-100 s calls at medium
+# Agent 2's contradiction and edge checks, prompt proposals and the merge judge: short judgements, so a faster model
+CHECK_CLAUDE_MODEL = os.environ.get("KG_CHECK_CLAUDE_MODEL", "claude-sonnet-5-5")
 EXTRACTOR_CLAUDE_MODEL = os.environ.get("KG_EXTRACTOR_CLAUDE_MODEL", "claude-3-5-haiku-latest")
 LLM_BASE_URL = os.environ.get("KG_LLM_BASE_URL", "http://localhost:11434/v1")
 LLM_MODEL = os.environ.get("KG_LLM_MODEL", "qwen2.5:14b-instruct")

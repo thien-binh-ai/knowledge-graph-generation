@@ -94,3 +94,10 @@ def test_endpoint_discarded_drops(state):  # cases 22, 33
 def test_endpoint_discarded_after_final_rejected(state):
     with pytest.raises(Rejected):
         edge(state).endpoint_discarded()
+
+
+@pytest.mark.parametrize("placeholder", ["none", "None ", "withdrawn", ""])
+def test_revising_to_a_placeholder_type_drops_the_edge(placeholder):
+    e = edge("Rejected")
+    e.revise(placeholder)
+    assert e.state == "Dropped" and e.events[-1].data["reason"] == "Agent 1 withdrew the relation"

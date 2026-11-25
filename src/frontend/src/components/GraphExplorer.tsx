@@ -106,6 +106,9 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
   const [autoRefresh, setAutoRefresh] = useState(true)
   const [layoutMode, setLayoutMode] = useState<GraphLayoutMode>('hierarchical')
   const [freezeMotion, setFreezeMotion] = useState(true)
+  // Drafts are not in the graph yet; off by default so two drafts of one concept never look like duplicate nodes
+  const [showDrafts, setShowDrafts] = useState(false)
+  const showDraftsRef = useRef(showDrafts)
 
   // Canvas / Simulation Refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -126,7 +129,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
         getGraphRelations(),
         getGraphStats(),
       ])
-      const fetchedNodes = nodeRes.nodes || []
+      const fetchedNodes = (nodeRes.nodes || []).filter((n) => showDraftsRef.current || !n.is_draft)
       const fetchedRels = relRes.relations || []
 
       setNodes(fetchedNodes)
@@ -328,6 +331,11 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
   }, [])
 
   useEffect(() => {
+    showDraftsRef.current = showDrafts
+    fetchData(true)
+  }, [showDrafts])
+
+  useEffect(() => {
     if (!autoRefresh) return
     const timer = setInterval(() => fetchData(false), 4000)
     return () => clearInterval(timer)
@@ -348,8 +356,19 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
       const simNodes = simNodesRef.current
       const links = simLinksRef.current
 
-      const width = canvas.width
-      const height = canvas.height
+      // Handle HiDPI / Retina displays so canvas doesn't blur or distort
+      const dpr = window.devicePixelRatio || 1
+      const rect = canvas.getBoundingClientRect()
+      const displayW = Math.round(rect.width || 1400)
+      const displayH = Math.round(rect.height || 740)
+
+      if (canvas.width !== Math.round(displayW * dpr) || canvas.height !== Math.round(displayH * dpr)) {
+        canvas.width = Math.round(displayW * dpr)
+        canvas.height = Math.round(displayH * dpr)
+      }
+
+      const width = displayW
+      const height = displayH
       const cx = width / 2
       const cy = height / 2
 
@@ -415,9 +434,11 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
       }
 
       // 4. Render Canvas
-      ctx.clearRect(0, 0, width, height)
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
 
       ctx.save()
+      ctx.scale(dpr, dpr)
       ctx.translate(transformRef.current.x, transformRef.current.y)
       ctx.scale(transformRef.current.scale, transformRef.current.scale)
 
@@ -525,14 +546,19 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
           ctx.restore()
         }
 
-        // Main Circle
+        // Main Circle (a draft: dashed and faded, it is not a graph node yet)
+        const isDraft = !!n.entityData?.is_draft
+        ctx.save()
+        if (isDraft) ctx.globalAlpha = 0.55
         ctx.beginPath()
         ctx.arc(n.x, n.y, n.radius, 0, 2 * Math.PI)
         ctx.fillStyle = '#0f172a'
         ctx.fill()
         ctx.lineWidth = isSelected ? 3.5 : isHovered ? 3 : 2.2
         ctx.strokeStyle = n.color
+        if (isDraft) ctx.setLineDash([5, 4])
         ctx.stroke()
+        ctx.restore()
 
         // Center Icon dot
         ctx.beginPath()
@@ -554,7 +580,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
         // Subtext: type
         ctx.font = '9px JetBrains Mono, monospace'
         ctx.fillStyle = n.color
-        ctx.fillText(n.type, n.x, n.y + n.radius + 19)
+        ctx.fillText(isDraft ? `draft · ${n.type}` : n.type, n.x, n.y + n.radius + 19)
       }
 
       ctx.restore()
@@ -743,6 +769,13 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
           </div>
 
           <div className="flex-gap">
+            <label
+              title="Drafts are still being verified or committed; they are not graph nodes yet"
+              style={{ fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', color: 'var(--text-muted)' }}
+            >
+              <input type="checkbox" checked={showDrafts} onChange={(e) => setShowDrafts(e.target.checked)} />
+              Show drafts
+            </label>
             <label style={{ fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', color: 'var(--text-muted)' }}>
               <input
                 type="checkbox"

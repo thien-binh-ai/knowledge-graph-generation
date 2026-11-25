@@ -62,7 +62,8 @@ def list_nodes(
 
         rows = conn.execute(
             text(f"""
-                select n.id, n.state, n.verification, n.merged_into, n.data,
+                select distinct on (n.id)
+                       n.id, n.state, n.verification, n.merged_into, n.data,
                        cd.draft_id, nd.state as draft_state, nd.data as draft_data
                 from nodes n
                 left join committed_drafts cd on cd.node_id = n.id
@@ -102,11 +103,13 @@ def list_nodes(
                 {"limit": limit},
             ).all()
 
+            seen_draft_names = set(committed_names)
             for d in draft_rows:
                 attempts = d.data.get("attempts", [])
                 candidate = attempts[-1].get("candidate", {}) if attempts else {}
                 c_name = candidate.get("name")
-                if c_name and c_name not in committed_names:
+                if c_name and c_name not in seen_draft_names:
+                    seen_draft_names.add(c_name)
                     trace = _format_node_trace(d.state, d.data, "agent-draft", str(d.id))
                     nodes.append({
                         "id": str(d.id),

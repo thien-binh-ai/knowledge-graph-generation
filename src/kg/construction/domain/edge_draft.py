@@ -5,6 +5,7 @@ from kg.shared.errors import Rejected
 from kg.shared.events import DomainEvent
 
 TERMINAL = {"Accepted", "Dropped"}
+NO_RELATION = {"", "none", "no relation", "withdrawn", "n/a", "null", "unrelated"}
 
 
 def endpoint(draft_id: str | None = None, node_id: str | None = None) -> dict:
@@ -27,13 +28,16 @@ class EdgeDraft:
     attempts: list[dict] = field(default_factory=list)  # {number, type, span, supported, critique}
     version: int = 0
     events: list[DomainEvent] = field(default_factory=list, repr=False)
+    scope: list[str] = field(default_factory=list)  # passage ids Agent 1 proposed it from
 
     def _emit(self, name: str, /, **data) -> None:
         self.events.append(DomainEvent(name, {"edge_id": self.id, "batch_id": self.batch_id, **data}))
 
     @classmethod
-    def propose(cls, id, batch_id, document_id, version_number, source: dict, target: dict, type: str) -> "EdgeDraft":
-        e = cls(id, batch_id, document_id, version_number, "Proposed", source, target, type.strip().lower())
+    def propose(cls, id, batch_id, document_id, version_number, source: dict, target: dict, type: str,
+                scope: list[str] = ()) -> "EdgeDraft":
+        e = cls(id, batch_id, document_id, version_number, "Proposed", source, target, type.strip().lower(),
+                scope=list(scope))
         e._emit("EdgeDraftProposed")
         e._ready_if_resolved()
         return e
@@ -93,6 +97,9 @@ class EdgeDraft:
 
     def revise(self, type: str) -> None:
         self.check_revisable()
+        if type.strip().lower() in NO_RELATION:
+            self._drop("Agent 1 withdrew the relation")  # a placeholder type is not a relation
+            return
         self.type = type.strip().lower()
         self._open()
 

@@ -7,9 +7,15 @@ from kg.graph.infrastructure.sql_repositories import NODE_COLUMNS, load_node
 from kg.shared import persist
 
 
+def _fact_text(f) -> str:
+    if isinstance(f, dict):
+        return f.get("text", "")
+    return str(f)
+
+
 def _view(n, **extra) -> dict:
     return {"id": n.id, "name": n.name, "type": n.type, "aliases": n.aliases, "keywords": n.keywords,
-            "invariants": n.invariants, "facts": [f["text"] for f in n.facts], "embedding": n.embedding,
+            "invariants": n.invariants, "facts": [_fact_text(f) for f in n.facts], "embedding": n.embedding,
             "verification": n.verification, **extra}
 
 

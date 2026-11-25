@@ -25,6 +25,21 @@ def held_out(request: Request, after: UUID | None = None, limit: int = Query(50,
     return {"items": items, "next": items[-1]["draft_id"] if len(items) == limit else None}
 
 
+@router.post("/auto-approve-all", status_code=200)
+def auto_approve_all(request: Request) -> dict:
+    """Approve all currently held-out drafts automatically without manual review."""
+    engine = request.app.state.engine
+    items = ConstructionQueries(engine).held_out(limit=200)
+    approved = []
+    for item in items:
+        try:
+            approve_held_out(SqlConstructionUnitOfWork(engine), item["draft_id"], "system:auto_approve")
+            approved.append(item["draft_id"])
+        except Exception:
+            pass
+    return {"approved_count": len(approved), "draft_ids": approved}
+
+
 @router.post("/{draft_id}/approve", status_code=202)
 def approve(draft_id: UUID, body: Approval, request: Request) -> dict:  # C9
     approve_held_out(SqlConstructionUnitOfWork(request.app.state.engine), str(draft_id), body.reviewer, body.edits)

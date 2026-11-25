@@ -3,7 +3,7 @@
 import json
 
 from kg.construction.domain.critique import Span, Verification
-from kg.semantic.ports import BertScorer, Embedder, LlmGateway
+from kg.semantic.ports import BertScorer, Embedder, LlmGateway, cosine
 from kg.shared import settings
 
 _CONTRADICTION = (
@@ -27,24 +27,30 @@ class Critic:
         self._intake, self._embedder, self._scorer, self._llm = intake, embedder, scorer, llm
 
     def _span(self, claim: str, document_id: str, version: int) -> Span | None:
-        """Best window of 1–3 consecutive sentences around the nearest passage, by BERTScore F1 (A3)."""
-        hits = self._intake.search_passages(document_id, version, self._embedder.embed([claim])[0], 1)
-        if not hits or hits[0]["cosine"] < settings.SPAN_MIN_COSINE:
+        """Best window of 1–3 consecutive sentences around the nearest passages (A3).
+
+        Several hits, not just the nearest: a document can repeat near-identical text (two tables with the
+        same header and rows), and the nearest one by embedding is not always the one the draft came from.
+        Windows are ranked by embedding cosine, one embedder call for all of them: BERTScore (seconds per
+        pair on a laptop) then runs once, on the chosen window only.
+        """
+        query = self._embedder.embed([claim])[0]
+        hits = self._intake.search_passages(document_id, version, query, 3)
+        hits = [h for h in hits if h["cosine"] >= settings.SPAN_MIN_COSINE]
+        if not hits:
             return None
         by_pos = {p["position"]: p for p in self._intake.passages(document_id, version)}
-        centre, best, best_f1 = hits[0]["position"], None, -1.0
         n = settings.SPAN_MAX_SENTENCES
-        for start in range(centre - n + 1, centre + 1):
-            for size in range(1, n + 1):
-                window = [by_pos.get(i) for i in range(start, start + size)]
-                if centre >= start + size or None in window:
-                    continue
-                span = Span(tuple(p["id"] for p in window), " ".join(p["text"] for p in window))
-                p, r = self._scorer.score(claim, span.text)
-                f1 = 2 * p * r / (p + r) if p + r else 0.0
-                if f1 > best_f1:
-                    best, best_f1 = span, f1
-        return best
+        windows: dict[tuple[int, int], Span] = {}
+        for centre in (h["position"] for h in hits):
+            for start in range(centre - n + 1, centre + 1):
+                for size in range(1, n + 1):
+                    window = [by_pos.get(i) for i in range(start, start + size)]
+                    if centre < start + size and None not in window:
+                        windows[(start, size)] = Span(tuple(p["id"] for p in window), " ".join(p["text"] for p in window))
+        spans = list(windows.values())
+        vectors = self._embedder.embed([s.text for s in spans])
+        return max(zip(spans, vectors), key=lambda sv: cosine(query, sv[1]))[0]
 
     def verify_node(self, candidate, document_id, version):
         claim = " ".join(candidate.get("facts", []))

@@ -20,8 +20,9 @@ def commit_node(uow: GraphUnitOfWork, embedder: Embedder, judge: SameNodeJudge, 
     with uow:
         if uow.nodes.committed(event["draft_id"]):
             raise Rejected("draft already committed")  # D6
-        # shortcut: the judge's LLM calls run inside the graph lock; serialised anyway (A9), move out if commits queue up.
-        confirmed = [n for n, _ in uow.nodes.similar(probe, settings.MERGE_MIN_COSINE) if judge.same(candidate, n)]
+        # shortcut: the judge's LLM call runs inside the graph lock; serialised anyway (A9), move out if commits queue up.
+        similar = [n for n, _ in uow.nodes.similar(probe, settings.MERGE_MIN_COSINE)]  # nearest first
+        confirmed = [n for n, ok in zip(similar, judge.matches(candidate, similar) if similar else []) if ok]
         if not confirmed:
             root = KnowledgeNode.create(new_id(), event["draft_id"], event["name"], event["type"], facts,
                                         event["keywords"], event["invariants"], event["verification"])

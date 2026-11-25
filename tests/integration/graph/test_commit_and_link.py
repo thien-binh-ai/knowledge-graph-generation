@@ -143,3 +143,11 @@ def test_merge_turns_two_relations_into_one_with_both_provenances(db):  # P10 du
     reconcile_relations(SqlGraphUnitOfWork(db), a2, a)
     rows = p.q("select state, jsonb_array_length(data -> 'provenance') as n from relations order by state")
     assert [(r.state, r.n) for r in rows] == [("Active", 2), ("Retired", 1)]
+
+
+def test_one_judge_call_per_commit_even_with_several_candidates(db):
+    commit(db, accepted("Session", SESSION))
+    commit(db, accepted("Session", SESSION), FakeJudge(False))  # a second, identical root: two candidates
+    judge = FakeJudge(False)
+    commit(db, accepted("User session", SESSION), judge)
+    assert len(judge.calls) == 2 and judge.batches == 1

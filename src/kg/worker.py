@@ -115,11 +115,13 @@ def real_agents() -> Agents:
     engine = create_engine(settings.DATABASE_URL)
     from kg.semantic.llm_anthropic import AnthropicLlm
 
-    llm = AnthropicLlm() if settings.LLM_PROVIDER == "anthropic" else OpenAICompatLlm()
-    extractor_llm = AnthropicLlm(model=settings.EXTRACTOR_CLAUDE_MODEL, effort=None) if settings.LLM_PROVIDER == "anthropic" else llm
+    anthropic = settings.LLM_PROVIDER == "anthropic"
+    llm = AnthropicLlm() if anthropic else OpenAICompatLlm()  # Agent 1
+    check_llm = AnthropicLlm(model=settings.CHECK_CLAUDE_MODEL) if anthropic else llm  # Agent 2 checks, merge judge
+    extractor_llm = AnthropicLlm(model=settings.EXTRACTOR_CLAUDE_MODEL, effort=None) if anthropic else llm
     embedder = SentenceTransformerEmbedder()
-    return Agents(embedder, LlmGenerator(llm), Critic(IntakeQueries(engine), embedder, LocalBertScorer(), llm),
-                  LlmSameNodeJudge(llm), LlmSignalExtractor(extractor_llm))
+    return Agents(embedder, LlmGenerator(llm), Critic(IntakeQueries(engine), embedder, LocalBertScorer(), check_llm),
+                  LlmSameNodeJudge(check_llm), LlmSignalExtractor(extractor_llm))
 
 
 def mapping_fast_lane(engine: Engine, agents: Agents) -> None:

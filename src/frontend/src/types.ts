@@ -24,7 +24,7 @@ export interface HeldOutItem {
   batch_id: string
   document_id: string
   candidate: CandidateNode
-  critiques: string[]
+  critiques: Array<{ kind: string; detail: string } | null> // one per attempt; null = that attempt passed
 }
 
 export interface HeldOutResponse {
