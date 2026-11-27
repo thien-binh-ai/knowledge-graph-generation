@@ -1,3 +1,5 @@
+import threading
+
 from kg.shared import settings
 
 
@@ -22,7 +24,9 @@ class LocalBertScorer:
         # DeBERTa's tokenizer reports a sentinel max length (~1e30) that the fast tokenizer cannot take.
         tok = self._scorer._tokenizer
         tok.model_max_length = min(tok.model_max_length, 512)
+        self._lock = threading.Lock()  # one torch model shared by the worker threads
 
     def score(self, candidate: str, reference: str) -> tuple[float, float]:
-        p, r, _ = self._scorer.score([candidate], [reference])
+        with self._lock:
+            p, r, _ = self._scorer.score([candidate], [reference])
         return float(p[0]), float(r[0])

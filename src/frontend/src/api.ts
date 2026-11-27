@@ -1,4 +1,4 @@
-import { ApprovalPayload, DocumentRecord, HeldOutResponse, LogEntry, MapRequest } from './types'
+import { ApprovalPayload, ChatAction, DocumentRecord, HeldOutResponse, LogEntry, MapRequest } from './types'
 
 let apiBaseUrl = '' // Empty uses Vite proxy directly, or custom e.g. http://localhost:8000
 const logListeners: Array<(entry: LogEntry) => void> = []
@@ -176,6 +176,19 @@ export async function submitMap(text: string): Promise<{ id: string; state: stri
 
 export async function getMapStatus(requestId: string): Promise<MapRequest> {
   return request<MapRequest>('GET', `/map/${requestId}`)
+}
+
+// 3b. Assistant chat: one turn of the assistant agent, with the tool calls it made
+export async function sendChat(
+  message: string,
+  history: Array<{ role: string; text: string }>,
+  file?: File | null
+): Promise<{ reply: string; actions: ChatAction[] }> {
+  const form = new FormData()
+  form.append('message', message)
+  form.append('history', JSON.stringify(history))
+  if (file) form.append('file', file, file.name)
+  return request<{ reply: string; actions: ChatAction[] }>('POST', '/chat', { body: form })
 }
 
 export async function pingBackend(): Promise<boolean> {

@@ -68,3 +68,77 @@ def test_map(db):  # C19
     p.run()
     result = c.get(f"/map/{r.json()['id']}").json()
     assert result["state"] in ("Mapped", "NoMatch") and result["candidates"][0]["name"]
+
+
+def test_map_skill_command(db):  # /skill-name pins a skill for the mapper harness
+    c, p = client(db), Pipeline(db, judge=FakeJudge(False))
+    upload(c, LOGIN.encode())
+    p.run()
+    assert "query-reading" in [s["name"] for s in c.get("/map/skills").json()]
+    bad = c.post("/map", json={"text": "/nope login timeout"})
+    assert bad.status_code == 422 and "/query-reading" in bad.json()["detail"]
+    assert c.post("/map", json={"text": "/query-reading"}).status_code == 422
+    r = c.post("/map", json={"text": "/query-reading login request timeout under 5 s"})
+    assert r.status_code == 202
+    p.run()
+    assert p.extractor.pinned[-1] == ["query-reading"]
+    assert c.get(f"/map/{r.json()['id']}").json()["candidates"][0]["name"]
+
+
+def test_chat_assistant_orchestrates_tools(db, monkeypatch):  # POST /chat
+    from kg.api import chat
+    from tests.fakes import ScriptedChatModel
+
+    c, p = client(db), Pipeline(db, judge=FakeJudge(False))
+    upload(c, LOGIN.encode())
+    p.run()
+    import threading
+    import time
+    done = threading.Event()
+
+    def worker_loop():  # stands in for the worker: answers the MappingRequested that ask_graph writes
+        while not done.is_set():
+            p.run()
+            time.sleep(0.05)
+
+    worker = threading.Thread(target=worker_loop)
+    model = ScriptedChatModel(
+        [("ask_graph", {"question": "login timeout"})],
+        [("list_documents", {})],
+        [("Reply", {"text": "The login request must complete in under 5 s."})])
+    monkeypatch.setattr(chat, "_model", lambda: model)
+    worker.start()
+    try:
+        r = c.post("/chat", data={"message": "What is the login timeout?",
+                                  "history": '[{"role": "user", "text": "hi"}, {"role": "assistant", "text": "hello"}]'})
+    finally:
+        done.set()
+        worker.join()
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["reply"] == "The login request must complete in under 5 s."
+    assert [a["tool"] for a in body["actions"]] == ["ask_graph", "list_documents"]
+    asked = body["actions"][0]["result"]
+    assert asked["state"] in ("Mapped", "NoMatch") and asked["candidates"][0]["name"]
+    assert body["actions"][1]["result"][0]["filename"] == "a.txt"
+
+
+def test_chat_upload_needs_an_attachment_and_uploads_once(db, monkeypatch):
+    from kg.api import chat
+    from tests.fakes import ScriptedChatModel
+
+    c = client(db)
+    model = ScriptedChatModel([("upload_document", {})], [("upload_document", {})],
+                              [("Reply", {"text": "Uploaded."})])
+    monkeypatch.setattr(chat, "_model", lambda: model)
+    r = c.post("/chat", data={"message": "add this"}, files={"file": ("rules.txt", LOGIN.encode(), "text/plain")})
+    first, second = (a["result"] for a in r.json()["actions"])
+    assert first["filename"] == "rules.txt" and second == first  # a repeated call does not upload twice
+    assert c.get("/documents").json()[0]["filename"] == "rules.txt"
+
+    model = ScriptedChatModel([("upload_document", {})], [("Reply", {"text": "No file."})])
+    monkeypatch.setattr(chat, "_model", lambda: model)
+    r = c.post("/chat", data={"message": "add this"})
+    assert "error" in r.json()["actions"][0]["result"]
+    assert c.post("/chat", data={"message": "  "}).status_code == 422
+    assert c.post("/chat", data={"message": "x", "history": "not json"}).status_code == 422

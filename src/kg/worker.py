@@ -28,9 +28,11 @@ from kg.intake.application.track_batch import mark_building, mark_built
 from kg.intake.infrastructure.parser import parse
 from kg.intake.infrastructure.sql_repository import SqlIntakeUnitOfWork
 from kg.intake.public import IntakeQueries
-from kg.mapping.application.map_input import map_input
+from kg.mapping.application.map_input import map_input, warm_up
 from kg.mapping.infrastructure.sql_repository import SqlMappingUnitOfWork
 from kg.shared import outbox, settings
+
+log = logging.getLogger("kg.worker")
 
 
 @dataclass
@@ -120,12 +122,36 @@ def real_agents() -> Agents:
     check_llm = AnthropicLlm(model=settings.CHECK_CLAUDE_MODEL) if anthropic else llm  # Agent 2 checks, merge judge
     extractor_llm = AnthropicLlm(model=settings.EXTRACTOR_CLAUDE_MODEL, effort=None) if anthropic else llm
     embedder = SentenceTransformerEmbedder()
-    return Agents(embedder, LlmGenerator(llm), Critic(IntakeQueries(engine), embedder, LocalBertScorer(), check_llm),
-                  LlmSameNodeJudge(check_llm), LlmSignalExtractor(extractor_llm))
+    intake, graph, scorer, deep = IntakeQueries(engine), GraphQueries(engine), LocalBertScorer(), settings.DEEP_AGENTS
+    if deep:
+        from kg.construction.infrastructure import harness_critic, harness_generator
+        from kg.graph.infrastructure import harness_judge
+        from kg.mapping.infrastructure import harness_mapper
+    agents = Agents(
+        embedder,
+        harness_generator.build(llm, graph, embedder) if "generator" in deep else LlmGenerator(llm),
+        harness_critic.build(intake, embedder, scorer, check_llm) if "critic" in deep
+        else Critic(intake, embedder, scorer, check_llm),
+        harness_judge.build(check_llm) if "judge" in deep else LlmSameNodeJudge(check_llm),
+        harness_mapper.build(extractor_llm, graph, embedder) if "mapper" in deep else LlmSignalExtractor(extractor_llm),
+    )
+    for name in ("generator", "critic", "judge", "mapper"):
+        log.info("agent=%s mode=%s", name, "harness" if name in deep else "json")
+    return agents
+
+
+def _warm_up(graph: GraphQueries, embedder) -> None:
+    lane = logging.getLogger("kg.mapping.fast_lane")
+    try:
+        started = time.monotonic()
+        lane.info("warmed %d node fact vectors in %.1fs", warm_up(graph, embedder), time.monotonic() - started)
+    except Exception as err:  # noqa: BLE001 - a cold cache is only slower, never wrong
+        lane.warning(f"warm-up skipped: {err}")
 
 
 def mapping_fast_lane(engine: Engine, agents: Agents) -> None:
-    """Dedicated low-latency loop for MappingRequested so search queries never wait behind 15s draft LLM calls."""
+    """Dedicated low-latency loop for MappingRequested so search queries never wait behind 15s draft LLM calls.
+    Several of these run at once (KG_MAPPING_CONCURRENCY); `skip locked` gives each a different request."""
     graph = GraphQueries(engine)
     while True:
         try:
@@ -149,13 +175,35 @@ def mapping_fast_lane(engine: Engine, agents: Agents) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    # keep the log about the agents: HTTP request lines (LLM, Hugging Face) only show at WARNING and above
+    for noisy in ("httpx", "httpx2", "httpcore", "anthropic", "openai", "huggingface_hub", "sentence_transformers",
+                  "urllib3", "filelock"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     engine = create_engine(settings.DATABASE_URL)
     agents = real_agents()
     table = handlers(engine, agents)
-    threading.Thread(target=mapping_fast_lane, args=(engine, agents), daemon=True).start()
+    threading.Thread(target=_warm_up, args=(GraphQueries(engine), agents.embedder), daemon=True).start()
+    for _ in range(settings.MAPPING_CONCURRENCY):
+        threading.Thread(target=mapping_fast_lane, args=(engine, agents), daemon=True).start()
+    lanes = [threading.Thread(target=_dispatch_lane, args=(engine, table), daemon=True)
+             for _ in range(settings.WORKER_CONCURRENCY)]
+    for lane in lanes:
+        lane.start()
+    log.info("worker started: %d dispatch lanes, %d mapping lanes", len(lanes), settings.MAPPING_CONCURRENCY)
+    for lane in lanes:
+        lane.join()
+
+
+def _dispatch_lane(engine: Engine, table: dict[str, list]) -> None:
+    """One delivery loop; several run at once. `for update skip locked` gives each lane different events, and
+    aggregates are saved with an optimistic version lock (D4), so a lost race is retried, never a lost write."""
     while True:
-        if outbox.dispatch_once(engine, table, limit=1) == 0:
-            time.sleep(1)  # shortcut: polling; a broker replaces it when outbox lag grows (plan §6)
+        try:
+            if outbox.dispatch_once(engine, table, limit=1) == 0:
+                time.sleep(1)  # shortcut: polling; a broker replaces it when outbox lag grows (plan §6)
+        except Exception:  # noqa: BLE001 - e.g. the database restarting; keep the lane alive
+            log.exception("dispatch lane error")
+            time.sleep(2)
 
 
 if __name__ == "__main__":

@@ -88,3 +88,21 @@ export interface LogEntry {
   responseBody?: unknown
   error?: string
 }
+
+export interface ChatAction {
+  step: number
+  tool: string
+  args: Record<string, unknown>
+  result?: unknown
+  error?: string
+  ms: number
+}
+
+export interface ChatTurn {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  file?: string
+  actions?: ChatAction[]
+  pending?: boolean
+}

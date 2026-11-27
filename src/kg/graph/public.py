@@ -32,6 +32,12 @@ class GraphQueries:
             ), {"q": persist.vector(vector), "k": k}).all()
         return [_view(load_node(r), cosine=r.cosine) for r in rows]
 
+    def active_roots(self) -> list[dict]:
+        """Every Active root (mapping warms its caches with them)."""
+        with self._engine.connect() as conn:
+            rows = conn.execute(text(f"select {NODE_COLUMNS} from nodes where state = 'Active'")).all()
+        return [_view(load_node(r)) for r in rows]
+
     def keyword_match(self, keywords: list[str], k: int) -> list[dict]:
         words = [w.lower() for w in keywords]
         if not words:

@@ -61,3 +61,8 @@ LLM_MODEL = os.environ.get("KG_LLM_MODEL", "qwen2.5:14b-instruct")
 LLM_API_KEY = os.environ.get("KG_LLM_API_KEY", "")
 
 OUTBOX_MAX_ATTEMPTS = int(_f("KG_OUTBOX_MAX_ATTEMPTS", 10))  # A15/D6: then the event is parked and logged
+WORKER_CONCURRENCY = int(_f("KG_WORKER_CONCURRENCY", 4))  # outbox events delivered in parallel (LLM calls overlap)
+MAPPING_CONCURRENCY = int(_f("KG_MAPPING_CONCURRENCY", 2))  # questions answered in parallel by the fast lane
+
+# Agents that run as Deep Agents harnesses (tool calls) instead of one JSON call: generator,critic,judge,mapper
+DEEP_AGENTS = {a.strip() for a in os.environ.get("KG_DEEP_AGENTS", "").split(",") if a.strip()}

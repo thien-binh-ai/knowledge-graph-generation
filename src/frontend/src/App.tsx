@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { AssistantChat } from './components/AssistantChat'
 import { DocumentManager } from './components/DocumentManager'
 import { GraphExplorer } from './components/GraphExplorer'
 import { MappingChat } from './components/MappingChat'
@@ -47,7 +48,7 @@ export const App: React.FC = () => {
     <div className="app">
       <Navbar activeTab={activeTab} setActiveTab={setActiveTab} heldOutCount={heldOutCount} />
 
-      <main className={activeTab === 'mapping' ? 'container container-chat' : 'container'}>
+      <main className={activeTab === 'mapping' || activeTab === 'assistant' ? 'container container-chat' : 'container'}>
         {activeTab === 'documents' && (
           <>
             <DocumentManager documents={documents} setDocuments={setDocuments} showToast={showToast} />
@@ -59,6 +60,7 @@ export const App: React.FC = () => {
           </>
         )}
 
+        {activeTab === 'assistant' && <AssistantChat showToast={showToast} />}
         {activeTab === 'mapping' && <MappingChat showToast={showToast} />}
 
         {activeTab === 'graph' && (

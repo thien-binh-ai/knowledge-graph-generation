@@ -1,4 +1,5 @@
 import logging
+from uuid import UUID
 
 from kg.construction.application.settle_batch import settle_batch
 from kg.construction.domain.edge_draft import EdgeDraft, endpoint
@@ -11,6 +12,14 @@ from kg.shared.errors import Rejected
 from kg.shared.ids import new_id
 
 log = logging.getLogger(__name__)
+
+
+def _is_uuid(ref: str) -> bool:
+    try:
+        UUID(ref)
+        return True
+    except ValueError:
+        return False
 
 
 def generate_drafts(uow: ConstructionUnitOfWork, intake, graph, embedder: Embedder, generator: Generator,
@@ -64,6 +73,9 @@ def generate_drafts(uow: ConstructionUnitOfWork, intake, graph, embedder: Embedd
                 return endpoint(draft_id=draft_ids[ref])
             if ref in known_roots:
                 return endpoint(node_id=ref)
+            found = graph.get_root(ref) if _is_uuid(ref) else None  # a node the harness agent looked up itself
+            if found:
+                return endpoint(node_id=found["id"])
             return None
 
         for e, scope in edges:

@@ -58,19 +58,28 @@ class Critic:
         if span is None:
             return Verification(None)
         p, r = self._scorer.score(claim, span.text)
+        return Verification(span, p, r, self._contradiction(candidate, span, document_id, version))
+
+    def _contradiction(self, candidate: dict, span: Span, document_id: str, version: int) -> str | None:
+        """The LLM veto (A2): the contradiction detail, or None."""
         reply = self._llm.complete_json(_CONTRADICTION, f"Draft:\n{json.dumps(candidate)}\n\nPassage:\n{span.text}")
-        return Verification(span, p, r, reply.get("detail") if reply.get("contradiction") else None)
+        return reply.get("detail") if reply.get("contradiction") else None
 
     def verify_edge(self, source, type, target, document_id, version):
         claim = f"{source['name']} {type} {target['name']}"
         span = self._span(claim, document_id, version)
         if span is None:
             return None, False, "no passage mentions this relation"
+        supported, critique = self._edge_check(source, type, target, span, document_id, version)
+        return {"passage_ids": list(span.passage_ids), "text": span.text}, supported, critique
+
+    def _edge_check(self, source: dict, type: str, target: dict, span: Span, document_id: str, version: int
+                    ) -> tuple[bool, str | None]:
         reply = self._llm.complete_json(_EDGE, (
             f"Source node: {json.dumps(source)}\nRelation: {type}\nTarget node: {json.dumps(target)}\n\n"
             f"Passage:\n{span.text}"
         ))
-        return {"passage_ids": list(span.passage_ids), "text": span.text}, bool(reply.get("supported")), reply.get("critique")
+        return bool(reply.get("supported")), reply.get("critique")
 
     def propose_prompt(self, current, critiques):
         reply = self._llm.complete_json(_PROMPT, f"Current prompt:\n{current}\n\nCritiques:\n{json.dumps(critiques)}")

@@ -122,3 +122,57 @@ def test_three_failures_hold_out_and_keep_the_batch_open(db):  # case 16
     assert p.one("select count(*) from nodes") == 0  # not committed
     assert p.one("select state from batches") == "Running"  # HeldOut is not terminal: waits for review
     assert p.one("select state from documents where id = :d", d=doc_id) == "Building"
+
+
+def test_edge_to_a_node_the_agent_looked_up_itself(db, monkeypatch):  # harness: node:<id> outside `existing`
+    from kg.graph.public import GraphQueries
+    from tests.fakes import FakeJudge
+    p = Pipeline(db, judge=FakeJudge(False))
+    p.upload(b"The scholarship fund is at least 8% of tuition.")
+    p.run()
+    fund = p.one("select id from nodes where state = 'Active'")
+    p.generator.nodes = [{"key": "c", "name": "council", "type": "Council", "facts": ["The council awards it."],
+                          "keywords": [], "invariants": []}]
+    p.generator.edges = lambda passages, existing: [{"source": "c", "type": "awards", "target": f"node:{fund}"}]
+    monkeypatch.setattr(GraphQueries, "nearest_active_roots", lambda self, v, k: [])  # fund is not in `existing`
+    p.upload(b"The council awards it.", "b.txt")
+    p.run()
+    assert p.one("select count(*) from edge_drafts where data -> 'target' ->> 'node_id' = :n", n=str(fund)) == 1
+
+
+def test_parallel_dispatch_lanes_reach_the_same_graph(db):  # KG_WORKER_CONCURRENCY > 1
+    import threading
+
+    from kg.shared import outbox
+
+    text_ = b"The login timeout is 5 s. The upload limit is 10 MB. Sessions expire after 30 minutes."
+    serial = Pipeline(db)
+    serial.upload(text_)
+    serial.run()
+    expected = serial.q("select data ->> 'name' as name from nodes where state = 'Active' order by 1")
+    from tests.conftest import _RESET
+    with db.begin() as conn:
+        conn.execute(text(_RESET))
+
+    p = Pipeline(db)
+    p.upload(text_)
+    errors = []
+
+    def lane():
+        try:
+            for _ in range(500):
+                if outbox.dispatch_once(db, p.handlers, limit=1) == 0 and not p.one(
+                        "select count(*) from outbox where delivered_at is null"):
+                    return
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    lanes = [threading.Thread(target=lane) for _ in range(4)]
+    for t in lanes:
+        t.start()
+    for t in lanes:
+        t.join()
+    p.run()  # anything a lost optimistic-lock race left for retry
+    assert not errors
+    assert p.q("select data ->> 'name' as name from nodes where state = 'Active' order by 1") == expected
+    assert p.one("select count(*) from outbox where delivered_at is null") == 0

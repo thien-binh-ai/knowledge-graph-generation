@@ -77,3 +77,32 @@ def test_empty_graph_is_no_match_without_candidates(db):  # case 47
     p = Pipeline(db)
     r = map_(p, QUERY)
     assert (r.state, r.candidates) == ("NoMatch", [])
+
+
+def test_node_fact_vectors_are_cached_and_follow_fact_changes():
+    from kg.mapping.application import map_input as mi
+
+    class Counting(FakeEmbedder):
+        calls = 0
+
+        def embed(self, texts):
+            Counting.calls += len(texts)
+            return super().embed(texts)
+
+    mi._FACT_VECTORS.clear()
+    e = Counting()
+    first = mi._embed_cached(e, ["a b", "c d", "a b"])
+    assert Counting.calls == 2 and first[0] == first[2]
+    mi._embed_cached(e, ["a b", "c d"])
+    assert Counting.calls == 2  # cached
+    mi._embed_cached(e, ["a b changed"])
+    assert Counting.calls == 3  # a node whose facts changed is embedded again
+
+
+def test_warm_up_embeds_active_roots(db):
+    from kg.graph.public import GraphQueries
+    from kg.mapping.application import map_input as mi
+    p = Pipeline(db, judge=FakeJudge(False))
+    build(p, n("a", "Login timeout", TIMEOUT, ["timeout"]))
+    mi._FACT_VECTORS.clear()
+    assert mi.warm_up(GraphQueries(db), p.embedder) == 1 and len(mi._FACT_VECTORS) == 1

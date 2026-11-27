@@ -17,14 +17,20 @@ class LlmSameNodeJudge:
     def __init__(self, llm: LlmGateway):
         self._llm = llm
 
-    def matches(self, candidate: dict, nodes: list[KnowledgeNode]) -> list[bool]:
+    @staticmethod
+    def _user(candidate: dict, nodes: list[KnowledgeNode]) -> str:
         entries = "\n\n".join(
             f"B{i + 1}:\n" + json.dumps({"name": n.name, "type": n.type, "aliases": n.aliases,
                                          "facts": [f["text"] for f in n.facts][:20]}, ensure_ascii=False)
             for i, n in enumerate(nodes)
         )
-        reply = self._llm.complete_json(_SYSTEM, f"A:\n{json.dumps(candidate, ensure_ascii=False)}\n\n{entries}")
-        verdicts = reply.get("same")
+        return f"A:\n{json.dumps(candidate, ensure_ascii=False)}\n\n{entries}"
+
+    def _verdicts(self, candidate: dict, nodes: list[KnowledgeNode]):
+        return self._llm.complete_json(_SYSTEM, self._user(candidate, nodes)).get("same")
+
+    def matches(self, candidate: dict, nodes: list[KnowledgeNode]) -> list[bool]:
+        verdicts = self._verdicts(candidate, nodes)
         if not isinstance(verdicts, list) or len(verdicts) != len(nodes):
             raise ValueError(f"judge returned {verdicts!r} for {len(nodes)} entries")  # retried by the outbox
         return [bool(v) for v in verdicts]

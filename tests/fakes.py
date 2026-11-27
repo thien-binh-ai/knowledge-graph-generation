@@ -83,9 +83,10 @@ class FakeExtractor:
     """Agent 3 signals: words as keywords, `timeout`-like variables as invariants, the sentence as a fact."""
 
     def __init__(self, signals=None):
-        self.signals = signals
+        self.signals, self.pinned = signals, []
 
-    def extract(self, text):
+    def extract(self, text, pinned=()):
+        self.pinned.append(list(pinned))
         if self.signals is not None:
             return self.signals
         ws = words(text)
@@ -121,3 +122,25 @@ class Pipeline:
 
     def events(self) -> list[str]:
         return [r.name for r in self.q("select name from outbox order by id")]
+
+
+class ScriptedChatModel:
+    """A LangChain chat model for the Deep Agents harnesses: each turn is a list of (tool name, args) calls.
+    The response tool is named after the result model (e.g. "Drafts"). Records the tool names it was offered."""
+
+    def __new__(cls, *turns):
+        from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+        from langchain_core.messages import AIMessage
+
+        class _Model(GenericFakeChatModel):
+            offered: list = []
+
+            def bind_tools(self, tools, **kw):
+                self.offered.append([getattr(t, "name", None) or t.get("name") for t in tools])
+                return self
+
+        messages = iter([AIMessage("", tool_calls=[{"name": n, "args": a, "id": f"t{i}.{j}"} for j, (n, a) in
+                                                   enumerate(turn)]) for i, turn in enumerate(turns)])
+        model = _Model(messages=messages)
+        model.offered = []
+        return model
