@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react'
-import { Bot, FileText, Layers, MessageSquare, Network, Settings } from 'lucide-react'
+import { Bot, FileText, Layers, Network, Settings } from 'lucide-react'
 import { getApiBaseUrl, pingBackend, setApiBaseUrl } from '../api'
 
-export type Tab = 'documents' | 'assistant' | 'mapping' | 'graph'
+export type Tab = 'documents' | 'assistant' | 'graph'
 
 interface NavbarProps {
   activeTab: Tab
@@ -13,7 +13,6 @@ interface NavbarProps {
 const TABS: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
   { id: 'documents', label: 'Documents', icon: <FileText size={15} /> },
   { id: 'assistant', label: 'Assistant', icon: <Bot size={15} /> },
-  { id: 'mapping', label: 'Ask', icon: <MessageSquare size={15} /> },
   { id: 'graph', label: 'Graph', icon: <Network size={15} /> },
 ]
 

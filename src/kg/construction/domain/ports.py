@@ -13,8 +13,12 @@ class Generator(Protocol):  # Agent 1
 
     def revise(self, system_prompt: str, candidate: dict, critique: dict, passages: list[dict]) -> dict: ...
 
-    def revise_edge(self, system_prompt: str, edge: dict, critique: str, passages: list[dict]) -> str:
-        """The new relation type."""
+    def revise_edge(self, system_prompt: str, edge: dict, critique: str, passages: list[dict]) -> dict:
+        """{"type", "reverse": bool, "quote", "passage": position}; type "none" withdraws the relation."""
+
+    def debate_turn(self, relation: dict, history: list[dict], tools) -> tuple[dict | None, list[dict]]:
+        """One review turn (phase 5): ({"decision": revise|defend|withdraw, "type", "reverse", "quote", "passage",
+        "reason"} or None when the turn ended without one, Thought/Action/Observation steps)."""
 
     def regenerate(self, system_prompt: str, name: str, passages: list[dict]) -> dict:
         """Draft the node `name` again from its source passages (regression check, A5)."""
@@ -23,9 +27,15 @@ class Generator(Protocol):  # Agent 1
 class Critic(Protocol):  # Agent 2
     def verify_node(self, candidate: dict, document_id: str, version: int) -> Verification: ...
 
-    def verify_edge(self, source: dict, type: str, target: dict, document_id: str, version: int
-                    ) -> tuple[dict | None, bool, str | None]:
-        """(span {passage_ids, text} or None, supported, critique)."""
+    def evidence(self, source: dict, target: dict, passages: list[dict]) -> list[dict]:
+        """The passages of `passages` the round-1 call shows for this relation."""
+
+    def check_edges(self, relations: list[dict], evidence: list[dict]) -> dict[str, dict]:
+        """Round 1 (phase 3), one call for relations of one passage block: {relation id: {"verdict": accept|reject,
+        "quote", "passage": position, "confidence": high|medium|low, "fix", "fix_detail"}}."""
+
+    def debate_turn(self, relation: dict, history: list[dict], tools) -> tuple[dict | None, list[dict]]:
+        """One review turn: (a verdict as in check_edges, or None, steps)."""
 
     def propose_prompt(self, current: str, critiques: list[dict]) -> tuple[str, list[str]]:
         """(new prompt text, rules added)."""

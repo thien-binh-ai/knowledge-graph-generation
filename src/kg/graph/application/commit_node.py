@@ -4,6 +4,7 @@ from kg.graph.domain.repositories import GraphUnitOfWork
 from kg.semantic.ports import Embedder
 from kg.shared import settings
 from kg.shared.errors import Rejected
+from kg.shared.events import DomainEvent
 from kg.shared.ids import new_id
 
 
@@ -21,12 +22,17 @@ def commit_node(uow: GraphUnitOfWork, embedder: Embedder, judge: SameNodeJudge, 
         if uow.nodes.committed(event["draft_id"]):
             raise Rejected("draft already committed")  # D6
         # shortcut: the judge's LLM call runs inside the graph lock; serialised anyway (A9), move out if commits queue up.
-        similar = [n for n, _ in uow.nodes.similar(probe, settings.MERGE_MIN_COSINE)]  # nearest first
-        confirmed = [n for n, ok in zip(similar, judge.matches(candidate, similar) if similar else []) if ok]
+        similar = [n for n, _ in uow.nodes.similar(probe, settings.MERGE_MIN_COSINE, event["name"])]  # nearest first
+        verdicts = judge.matches(candidate, similar) if similar else []
+        confirmed = [n for n, ok in zip(similar, verdicts) if ok]
+        reasons = list(getattr(judge, "last_reasons", None) or []) or [""] * len(similar)
+        decided = [{"node_id": n.id, "name": n.name, "same": ok, "why": w}
+                   for n, ok, w in zip(similar, verdicts, reasons)]
         if not confirmed:
             root = KnowledgeNode.create(new_id(), event["draft_id"], event["name"], event["type"], facts,
                                         event["keywords"], event["invariants"], event["verification"])
             root.embedding = probe
+            _judged(root, event, decided)
             uow.nodes.save(root)
         else:
             root, others = confirmed[0], [n for n in confirmed[1:] if n.state == "Active"]
@@ -35,10 +41,18 @@ def commit_node(uow: GraphUnitOfWork, embedder: Embedder, judge: SameNodeJudge, 
             for other in others:
                 other.merge_into(root)  # NodesMerged → P10 reconciles their relations
             root.embedding = embedder.embed([root.embedding_text()])[0]  # P10: re-embed the root
+            _judged(root, event, decided)
             for n in [root, *others]:
                 uow.nodes.save(n)
         uow.nodes.mark_committed(event["draft_id"], root.id)
         return root.id
+
+
+def _judged(root: KnowledgeNode, event: dict, decided: list[dict]) -> None:
+    """Why each near node was or was not merged; written to the outbox with the root (D2), no handler."""
+    if decided:
+        root.events.append(DomainEvent("JudgeDecided", {"draft_id": event["draft_id"], "name": event["name"],
+                                                         "node_id": root.id, "candidates": decided}))
 
 
 def reconcile_relations(uow: GraphUnitOfWork, absorbed_id: str, root_id: str) -> None:

@@ -25,6 +25,8 @@ class EdgeOut(BaseModel):
     source: str = Field(description='a node key from this reply, or "node:<id>" of an existing node')
     type: str
     target: str = Field(description='a node key from this reply, or "node:<id>" of an existing node')
+    quote: str = Field("", description="the words of one passage that state the link, copied exactly")
+    passage: int | None = Field(None, description="that passage's number in brackets")
 
 
 class Drafts(BaseModel):

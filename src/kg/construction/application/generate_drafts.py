@@ -1,4 +1,5 @@
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from uuid import UUID
 
 from kg.construction.application.settle_batch import settle_batch
@@ -27,8 +28,9 @@ def generate_drafts(uow: ConstructionUnitOfWork, intake, graph, embedder: Embedd
     """C6 (on BatchStarted). Agent 1 runs outside the transaction; LLM down → raises → retried (A15).
 
     The scope is drafted chunk by chunk: one reply cannot cover a long document. Each chunk sees the
-    existing graph roots near it and the drafts of earlier chunks, so it can link to them instead of
-    drafting the same concept twice. All drafts are saved in one transaction at the end.
+    existing graph roots near it and the drafts of the first chunk, so it can link to them instead of
+    drafting the same concept twice; chunks after the first run in parallel (KG_GENERATE_PARALLEL).
+    All drafts are saved in one transaction at the end.
     """
     with uow:
         batch = uow.batches.get(batch_id)
@@ -43,21 +45,34 @@ def generate_drafts(uow: ConstructionUnitOfWork, intake, graph, embedder: Embedd
     edges: list[tuple[dict, list[str]]] = []
     known_roots: set[str] = set()
     size = settings.GENERATE_CHUNK
-    for start in range(0, len(passages), size):
-        chunk = passages[start:start + size]
+    chunks = [(start, passages[start:start + size]) for start in range(0, len(passages), size)]
+    vectors = embedder.embed([" ".join(p["text"] for p in chunk) for _, chunk in chunks]) if chunks else []
+    roots_of = [graph.nearest_active_roots(v, 20) for v in vectors]
+
+    def draft(i: int, earlier: list[dict]):
+        roots = [{k: r[k] for k in ("id", "name", "type")} for r in roots_of[i]]
+        return generator.generate(system_prompt, chunks[i][1], roots + earlier)
+
+    # The first chunk runs alone; the others then run in parallel and all see its drafts. A later chunk no
+    # longer sees the drafts of its parallel siblings: the merge judge joins duplicates they draft at commit.
+    first = draft(0, []) if chunks else ([], [])
+    rest: list = []
+    if len(chunks) > 1:
+        seen = [{"id": f"c0:{n.get('key', n.get('name'))}", "name": n["name"], "type": n["type"]} for n in first[0]]
+        with ThreadPoolExecutor(max_workers=settings.GENERATE_PARALLEL) as pool:
+            rest = list(pool.map(lambda i: draft(i, seen), range(1, len(chunks))))
+    for (start, chunk), roots, (drafted, linked) in zip(chunks, roots_of, [first, *rest]):
         scope = [p["id"] for p in chunk]
-        roots = graph.nearest_active_roots(embedder.embed([" ".join(p["text"] for p in chunk)])[0], 20)
         known_roots |= {r["id"] for r in roots}
-        earlier = [{"id": k, "name": c["name"], "type": c["type"]} for k, (c, _) in nodes.items()]
-        drafted, linked = generator.generate(
-            system_prompt, chunk, [{k: r[k] for k in ("id", "name", "type")} for r in roots] + earlier)
         local = {}
         for n in drafted:
             key = f"c{start}:{n.get('key', n.get('name'))}"
             local[str(n.get("key", n.get("name")))] = key
             nodes[key] = (n, scope)
+        at = {p["position"]: p["id"] for p in chunk}
         for e in linked:
-            e = {**e, "source": local.get(e["source"], e["source"]), "target": local.get(e["target"], e["target"])}
+            e = {**e, "source": local.get(e["source"], e["source"]), "target": local.get(e["target"], e["target"]),
+                 "passage_id": at.get(e.get("passage")) if isinstance(e.get("passage"), int) else None}
             edges.append((e, scope))
 
     with uow:
@@ -84,6 +99,7 @@ def generate_drafts(uow: ConstructionUnitOfWork, intake, graph, embedder: Embedd
                 log.warning("batch %s: edge %s dropped, unknown or identical ends", batch_id, e)
                 continue
             uow.edge_drafts.save(EdgeDraft.propose(new_id(), batch_id, batch.document_id, batch.version_number,
-                                                   source, target, e["type"], scope))
+                                                   source, target, e["type"], scope, str(e.get("quote") or ""),
+                                                   e["passage_id"]))
     if not nodes:
         settle_batch(uow, batch_id)  # 0 drafts → settles at once (C6 quantity)

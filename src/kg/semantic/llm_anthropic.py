@@ -15,7 +15,18 @@ def parse_json_object(text: str) -> dict:
     start, end = text.find("{"), text.rfind("}")
     if start < 0 or end < start:
         raise ValueError(f"no JSON object in reply: {text[:200]!r}")
-    return json.loads(text[start:end + 1])
+    try:
+        return json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        # a reply that repeats its answer ({...}\n{...}) is not one object: the first complete one is the answer
+        obj, _ = json.JSONDecoder().raw_decode(text[start:])
+        return obj
+
+
+def _system(system: str) -> list[dict]:
+    """The system prompt is the static part of every call (rules, skills, vocabulary): cached. Below a model's
+    minimum cacheable length the marker is ignored, at no cost."""
+    return [{"type": "text", "text": system + _JSON_ONLY, "cache_control": {"type": "ephemeral"}}]
 
 
 class AnthropicLlm:
@@ -32,14 +43,14 @@ class AnthropicLlm:
                 # on a safety decline the API re-runs the request on a fallback model it picks by category
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
-                system=system + _JSON_ONLY,
+                system=_system(system),
                 messages=[{"role": "user", "content": user}],
             )
         else:
             response = self._client.messages.create(
                 model=self._model,
                 max_tokens=2000,
-                system=system + _JSON_ONLY,
+                system=_system(system),
                 messages=[{"role": "user", "content": user}],
             )
         if response.stop_reason in ("refusal", "max_tokens"):

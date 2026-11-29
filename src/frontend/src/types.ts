@@ -104,5 +104,7 @@ export interface ChatTurn {
   text: string
   file?: string
   actions?: ChatAction[]
+  status?: string // answered | not_found | action | needs_info | error
+  sources?: string[] // node names the answer cites
   pending?: boolean
 }

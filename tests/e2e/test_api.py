@@ -105,7 +105,8 @@ def test_chat_assistant_orchestrates_tools(db, monkeypatch):  # POST /chat
     model = ScriptedChatModel(
         [("ask_graph", {"question": "login timeout"})],
         [("list_documents", {})],
-        [("Reply", {"text": "The login request must complete in under 5 s."})])
+        [("Reply", {"status": "answered", "message": "It must finish in under 5 seconds.",
+                    "points": [{"text": "The login request must complete in under 5 s."}]})])
     monkeypatch.setattr(chat, "_model", lambda: model)
     worker.start()
     try:
@@ -116,8 +117,8 @@ def test_chat_assistant_orchestrates_tools(db, monkeypatch):  # POST /chat
         worker.join()
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["reply"] == "The login request must complete in under 5 s."
     assert [a["tool"] for a in body["actions"]] == ["ask_graph", "list_documents"]
+    assert body["status"] == "answered" and body["reply"] == "It must finish in under 5 seconds."
     asked = body["actions"][0]["result"]
     assert asked["state"] in ("Mapped", "NoMatch") and asked["candidates"][0]["name"]
     assert body["actions"][1]["result"][0]["filename"] == "a.txt"
@@ -129,14 +130,14 @@ def test_chat_upload_needs_an_attachment_and_uploads_once(db, monkeypatch):
 
     c = client(db)
     model = ScriptedChatModel([("upload_document", {})], [("upload_document", {})],
-                              [("Reply", {"text": "Uploaded."})])
+                              [("Reply", {"status": "action", "message": "Uploaded."})])
     monkeypatch.setattr(chat, "_model", lambda: model)
     r = c.post("/chat", data={"message": "add this"}, files={"file": ("rules.txt", LOGIN.encode(), "text/plain")})
     first, second = (a["result"] for a in r.json()["actions"])
     assert first["filename"] == "rules.txt" and second == first  # a repeated call does not upload twice
     assert c.get("/documents").json()[0]["filename"] == "rules.txt"
 
-    model = ScriptedChatModel([("upload_document", {})], [("Reply", {"text": "No file."})])
+    model = ScriptedChatModel([("upload_document", {})], [("Reply", {"status": "action", "message": "No file."})])
     monkeypatch.setattr(chat, "_model", lambda: model)
     r = c.post("/chat", data={"message": "add this"})
     assert "error" in r.json()["actions"][0]["result"]

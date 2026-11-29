@@ -178,17 +178,25 @@ export async function getMapStatus(requestId: string): Promise<MapRequest> {
   return request<MapRequest>('GET', `/map/${requestId}`)
 }
 
-// 3b. Assistant chat: one turn of the assistant agent, with the tool calls it made
+// 3b. Assistant chat: one turn of the assistant agent, with the tool calls it made.
+// The server builds `reply` from the agent's structured result; `sources` are the nodes it cites.
+export interface ChatReply {
+  reply: string
+  status: string
+  sources: string[]
+  actions: ChatAction[]
+}
+
 export async function sendChat(
   message: string,
   history: Array<{ role: string; text: string }>,
   file?: File | null
-): Promise<{ reply: string; actions: ChatAction[] }> {
+): Promise<ChatReply> {
   const form = new FormData()
   form.append('message', message)
   form.append('history', JSON.stringify(history))
   if (file) form.append('file', file, file.name)
-  return request<{ reply: string; actions: ChatAction[] }>('POST', '/chat', { body: form })
+  return request<ChatReply>('POST', '/chat', { body: form })
 }
 
 export async function pingBackend(): Promise<boolean> {
@@ -255,11 +263,12 @@ export interface GraphStats {
 }
 
 export async function getGraphNodes(state = 'Active'): Promise<{ nodes: GraphNode[]; total: number }> {
-  return request<{ nodes: GraphNode[]; total: number }>('GET', `/graph/nodes?state=${state}`)
+  // the API default is 100; the graph view needs every node, or a new node pushes an older one out of the list
+  return request<{ nodes: GraphNode[]; total: number }>('GET', `/graph/nodes?state=${state}&limit=500`)
 }
 
 export async function getGraphRelations(): Promise<{ relations: GraphRelation[]; total: number }> {
-  return request<{ relations: GraphRelation[]; total: number }>('GET', '/graph/relations')
+  return request<{ relations: GraphRelation[]; total: number }>('GET', '/graph/relations?limit=500')
 }
 
 export async function getGraphStats(): Promise<GraphStats> {

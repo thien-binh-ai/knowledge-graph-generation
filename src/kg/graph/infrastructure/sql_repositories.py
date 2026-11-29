@@ -1,3 +1,5 @@
+import re
+
 from sqlalchemy import Connection, text
 
 from kg.graph.domain.knowledge_node import KnowledgeNode
@@ -11,6 +13,11 @@ GRAPH_LOCK = 0x6B67  # pg_advisory_xact_lock key for the serialised graph writer
 _HAS_PASSAGE = (
     "exists (select 1 from jsonb_array_elements({arr}) f{inner} where {p} ->> 'passage_id' = any(:ids))"
 )
+
+
+def core_name(name: str) -> str:
+    """The name without its (qualifiers), case and spacing: "Level A (term score)" → "level a"."""
+    return " ".join(re.sub(r"\([^)]*\)", " ", name or "").lower().split())
 
 
 def load_node(r) -> KnowledgeNode:
@@ -59,11 +66,22 @@ class SqlNodeRepository:
             "select n.id from nodes n join m on n.merged_into = m.id) select id from m"
         ), {"id": root_id}).scalars()]
 
-    def similar(self, vector, min_cosine):
+    def similar(self, vector, min_cosine, name=""):
         rows = self._conn.execute(text(
             f"select {NODE_COLUMNS}, 1 - (embedding <=> cast(:q as vector)) as cosine from nodes "
             "where state <> 'Merged' order by embedding <=> cast(:q as vector) limit 10"
         ), {"q": persist.vector(vector)}).all()
+        # The 10 nearest are often the other levels of one scale (they embed alike), which hides the node of the
+        # same name from another document; a name match is worth a Judge call at any cosine above the threshold.
+        core = core_name(name)
+        if core:
+            seen = {r.id for r in rows}
+            rows += [r for r in self._conn.execute(text(
+                f"select {NODE_COLUMNS}, 1 - (embedding <=> cast(:q as vector)) as cosine from nodes "
+                "where state <> 'Merged' and lower(split_part(data ->> 'name', '(', 1)) like :c "
+                "order by embedding <=> cast(:q as vector) limit 10"
+            ), {"q": persist.vector(vector), "c": core.split()[0] + "%"}).all()
+                     if r.id not in seen and core_name(r.data["name"]) == core]
         return [(load_node(r), r.cosine) for r in rows if r.cosine >= min_cosine]
 
     def with_passages(self, passage_ids):

@@ -97,7 +97,7 @@ def test_delete_retires_sole_provenance_node_and_its_relations(db):  # case 9
         {"key": "a", "name": "Alpha", "type": "t", "facts": [first], "keywords": [], "invariants": []},
         {"key": "b", "name": "Bravo", "type": "t", "facts": [second], "keywords": [], "invariants": []},
     ]
-    p.generator.edges = [{"source": "a", "type": "precedes", "target": "b"}]
+    p.generator.edges = [{"source": "a", "type": "precedes", "target": "b", "quote": first}]
     doc_id = p.upload(doc(first, second))
     p.run()
     assert p.one("select state from relations") == "Active"

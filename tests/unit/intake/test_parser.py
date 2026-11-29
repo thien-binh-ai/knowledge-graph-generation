@@ -25,3 +25,13 @@ def test_table_rows_stay_together_across_a_page_break():
 def test_markdown_lines_and_blank_lines_still_split():
     ps = parse(DOC, "# Title\nThe login timeout is 5 s.\n\nSessions expire daily. They end at logout.".encode())
     assert [p.text for p in ps] == ["# Title", "The login timeout is 5 s.", "Sessions expire daily.", "They end at logout."]
+
+
+def test_a_repeated_sentence_is_kept_each_time_with_its_own_stable_id():
+    doc = "6f1c1d1e-0000-4000-8000-000000000000"
+    text = b"Item ratings:\n\nLevel A | Score: 90 to 100\n\nYearly ratings:\n\nLevel A | Score: 90 to 100\n"
+    ps = parse(doc, text)
+    rows = [p for p in ps if p.text == "Level A | Score: 90 to 100"]
+    assert len(rows) == 2 and rows[0].id != rows[1].id  # the second table is not lost
+    assert [p.text for p in ps].index("Yearly ratings:") < rows[1].position  # each under its own heading
+    assert [p.id for p in parse(doc, text)] == [p.id for p in ps]  # same text, same ids

@@ -15,7 +15,9 @@ from kg.construction.application.revise_node_draft import revise_node_draft
 from kg.construction.application.run_regression import run_regression
 from kg.construction.application.settle_batch import settle_batch
 from kg.construction.application.start_batch import start_batch
-from kg.construction.application.verify_edge_draft import endpoint_discarded, endpoints_committed, verify_edge_draft
+from kg.construction.application.verify_edge_draft import (
+    endpoint_discarded, endpoints_committed, review_edge_draft, verify_edge_draft,
+)
 from kg.construction.application.verify_node_draft import verify_node_draft
 from kg.construction.infrastructure.sql_repositories import SqlConstructionUnitOfWork
 from kg.graph.application.commit_node import commit_node, reconcile_relations
@@ -42,6 +44,7 @@ class Agents:
     critic: object  # Agent 2
     judge: object  # merge confirmation (A4)
     extractor: object  # Agent 3 signals
+    ocr: object = None  # scanned PDF pages only; None: such a page yields no passage
 
 
 def handlers(engine: Engine, a: Agents) -> dict[str, list]:
@@ -50,7 +53,8 @@ def handlers(engine: Engine, a: Agents) -> dict[str, list]:
     cu = lambda: SqlConstructionUnitOfWork(engine)  # noqa: E731
     gu = lambda: SqlGraphUnitOfWork(engine, a.embedder.model_name)  # noqa: E731
 
-    def parse_(e): parse_document(iu(), parse, a.embedder, e["document_id"])
+    def parse_(e): parse_document(iu(), lambda doc_id, content: parse(doc_id, content, a.ocr), a.embedder,
+                                  e["document_id"])
     def start(e): start_batch(cu(), intake, e["document_id"], e["version"], e["passage_ids"])  # P1, P2
     def remove(e): remove_provenance(gu(), a.embedder, e["passage_ids"])  # P3
     def building(e): mark_building(iu(), e["document_id"], e["version"])
@@ -61,7 +65,9 @@ def handlers(engine: Engine, a: Agents) -> dict[str, list]:
     def settle(e): settle_batch(cu(), e["batch_id"])  # P11
     def committed(e): e.get("draft_id") and endpoints_committed(cu(), e["draft_id"], e["node_id"])  # P7
     def discarded(e): endpoint_discarded(cu(), e["draft_id"])  # P7
-    def verify_edge(e): verify_edge_draft(cu(), graph, a.critic, e["edge_id"], e["attempt"])
+    def verify_edge(e): verify_edge_draft(cu(), graph, intake, a.critic, e["edge_id"], e["attempt"])
+    def review_edge(e): review_edge_draft(cu(), graph, intake, a.embedder, a.critic, a.generator, e["edge_id"],
+                                          e["attempt"])  # phase 5
     def revise_edge(e): revise_edge_draft(cu(), intake, a.generator, e["edge_id"])  # P8
     def link(e): link_relation(gu(), e)  # P9
     def reconcile(e): reconcile_relations(gu(), e["absorbed_id"], e["root_id"])  # P10
@@ -93,6 +99,8 @@ def handlers(engine: Engine, a: Agents) -> dict[str, list]:
         "EdgeDraftReady": [verify_edge],
         "EdgeDraftRevised": [verify_edge],
         "EdgeDraftRejected": [revise_edge],
+        "EdgeDraftFlagged": [review_edge],
+        "EdgeDraftNeedsReview": [settle],
         "EdgeDraftAccepted": [link, settle],
         "EdgeDraftDropped": [settle],
         "BatchSettled": [built, propose],
@@ -116,10 +124,13 @@ def real_agents() -> Agents:
 
     engine = create_engine(settings.DATABASE_URL)
     from kg.semantic.llm_anthropic import AnthropicLlm
+    from kg.semantic.ocr_anthropic import AnthropicOcr
 
     anthropic = settings.LLM_PROVIDER == "anthropic"
     llm = AnthropicLlm() if anthropic else OpenAICompatLlm()  # Agent 1
     check_llm = AnthropicLlm(model=settings.CHECK_CLAUDE_MODEL) if anthropic else llm  # Agent 2 checks, merge judge
+    # Agent 2's relation checks; node checks keep check_llm (critic.py)
+    edge_llm = AnthropicLlm(model=settings.CRITIC_CLAUDE_MODEL, effort=settings.CRITIC_EFFORT) if anthropic else llm
     extractor_llm = AnthropicLlm(model=settings.EXTRACTOR_CLAUDE_MODEL, effort=None) if anthropic else llm
     embedder = SentenceTransformerEmbedder()
     intake, graph, scorer, deep = IntakeQueries(engine), GraphQueries(engine), LocalBertScorer(), settings.DEEP_AGENTS
@@ -130,10 +141,11 @@ def real_agents() -> Agents:
     agents = Agents(
         embedder,
         harness_generator.build(llm, graph, embedder) if "generator" in deep else LlmGenerator(llm),
-        harness_critic.build(intake, embedder, scorer, check_llm) if "critic" in deep
-        else Critic(intake, embedder, scorer, check_llm),
+        harness_critic.build(intake, embedder, scorer, check_llm, edge_llm) if "critic" in deep
+        else Critic(intake, embedder, scorer, check_llm, edge_llm),
         harness_judge.build(check_llm) if "judge" in deep else LlmSameNodeJudge(check_llm),
         harness_mapper.build(extractor_llm, graph, embedder) if "mapper" in deep else LlmSignalExtractor(extractor_llm),
+        AnthropicOcr() if anthropic else None,
     )
     for name in ("generator", "critic", "judge", "mapper"):
         log.info("agent=%s mode=%s", name, "harness" if name in deep else "json")

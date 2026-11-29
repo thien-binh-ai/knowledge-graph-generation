@@ -129,7 +129,7 @@ def test_generator_links_to_a_node_it_found():
     gen = HarnessGenerator(FakeLlm(), Harness("generator", model), Graph(), FakeEmbedder())
     nodes, edges = gen.generate("PROMPT v1", [{"id": "p", "position": 0, "text": "text"}], [])
     assert nodes[0]["name"] == "New" and nodes[0]["keywords"] == []
-    assert edges == [{"source": "a", "type": "depends-on", "target": f"node:{node_id}"}]
+    assert edges == [{"source": "a", "type": "depends-on", "target": f"node:{node_id}", "quote": "", "passage": None}]
     assert "PROMPT v1" in seen[0]  # the Active PromptVersion is the system prompt
 
 
@@ -157,12 +157,6 @@ def test_critic_reads_around_the_span():
     critic = HarnessCritic(Intake(), FakeEmbedder(), None, FakeLlm(), Harness("critic", model))
     assert critic._contradiction({"facts": ["x"]}, Span(("p2",), "sentence 2"), "d", 1) == "x vs y"
     assert any("sentence 3" in c for c in seen)  # the passage after the span reached the model
-
-
-def test_critic_edge_check():
-    model = ScriptedChatModel([("EdgeVerdict", {"supported": False, "critique": "not stated"})])
-    critic = HarnessCritic(Intake(), FakeEmbedder(), None, FakeLlm(), Harness("critic", model))
-    assert critic._edge_check({"name": "A"}, "uses", {"name": "B"}, Span(("p1",), "s"), "d", 1) == (False, "not stated")
 
 
 def node(id, facts):

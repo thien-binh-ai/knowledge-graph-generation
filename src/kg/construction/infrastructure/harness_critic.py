@@ -6,7 +6,7 @@ import json
 
 from pydantic import BaseModel
 
-from kg.construction.infrastructure.critic import _CONTRADICTION, _EDGE, Critic
+from kg.construction.infrastructure.critic import _CONTRADICTION, Critic
 from kg.harness.runner import Harness, passage_tools, vector_search
 from kg.shared import settings
 
@@ -16,14 +16,9 @@ class NodeVerdict(BaseModel):
     detail: str = ""
 
 
-class EdgeVerdict(BaseModel):
-    supported: bool
-    critique: str = ""
-
-
 class HarnessCritic(Critic):
-    def __init__(self, intake, embedder, scorer, llm, harness: Harness):
-        super().__init__(intake, embedder, scorer, llm)
+    def __init__(self, intake, embedder, scorer, llm, harness: Harness, edge_llm=None):
+        super().__init__(intake, embedder, scorer, llm, edge_llm)
         self._harness = harness
 
     def _tools(self, document_id, version):
@@ -40,15 +35,9 @@ class HarnessCritic(Critic):
                                 NodeVerdict, self._tools(document_id, version), system=_CONTRADICTION)
         return (out.detail or "contradiction") if out.contradiction else None
 
-    def _edge_check(self, source, type, target, span, document_id, version):
-        out = self._harness.run((
-            f"Source node: {json.dumps(source, ensure_ascii=False)}\nRelation: {type}\n"
-            f"Target node: {json.dumps(target, ensure_ascii=False)}\n\n{self._span_text(span)}"
-        ), EdgeVerdict, self._tools(document_id, version), system=_EDGE)
-        return out.supported, out.critique or None
 
-
-def build(intake, embedder, scorer, llm) -> HarnessCritic:
+def build(intake, embedder, scorer, llm, edge_llm=None) -> HarnessCritic:
     from kg.harness.chat_models import chat_model
 
-    return HarnessCritic(intake, embedder, scorer, llm, Harness("critic", chat_model(settings.CHECK_CLAUDE_MODEL)))
+    return HarnessCritic(intake, embedder, scorer, llm, Harness("critic", chat_model(settings.CHECK_CLAUDE_MODEL)),
+                         edge_llm)

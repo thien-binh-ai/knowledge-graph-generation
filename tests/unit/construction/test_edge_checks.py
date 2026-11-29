@@ -1,0 +1,100 @@
+"""Phases 2 and 4: relation checks without an LLM. Generic names only."""
+
+import pytest
+
+from kg.construction.domain.edge_checks import contains, mentions, quote_flags, structural_problem
+
+A = {"name": "Plan A (PA)", "aliases": []}
+B = {"name": "Region B", "aliases": ["the B region"]}
+T = {"name": "Plan table", "aliases": []}
+P = {"position": 4, "text": "Plan A covers Region B; see the table."}
+
+
+def ends(a="a", b="b"):
+    return frozenset({a}), frozenset({b})
+
+
+def check(type="covers", quote="Plan A covers Region B", passage=P, e=None, links=()):
+    return structural_problem(type, A, B, quote, passage, e or ends(), list(links))
+
+
+def test_a_supported_edge_passes():
+    assert check() is None
+
+
+def test_self_loop_is_dropped():
+    assert check(e=(frozenset({"a"}), frozenset({"a", "x"}))) == ("self-loop: both ends are the same node", False)
+
+
+@pytest.mark.parametrize("type", ["", "none", "N/A"])
+def test_placeholder_type_goes_back(type):
+    assert check(type=type) == ("no relation type", True)
+
+
+@pytest.mark.parametrize("quote,passage", [("", P), ("Plan A covers Region B", None)])
+def test_missing_quote_or_passage_is_rejected(quote, passage):
+    assert check(quote=quote, passage=passage)[0].startswith("the relation needs a quote")
+
+
+def test_quote_must_be_in_its_passage():
+    assert check(quote="Plan A excludes Region B")[0] == "the quote is not in passage [4]"
+
+
+def test_quote_match_ignores_accents_case_and_spacing():
+    assert contains("Đơn  vị   ĐÀO tạo", "don vi dao tao")
+
+
+def test_reverse_of_an_existing_hierarchy_edge():
+    links = [(frozenset({"b"}), "has-level", frozenset({"a"}))]
+    assert check(type="has-level", links=links)[0].startswith("direction")
+
+
+def test_has_type_points_from_the_general_concept():
+    general, kind = {"name": "Scheme"}, {"name": "Scheme for X"}
+    problem = structural_problem("has-type", kind, general, "q", {"position": 0, "text": "q"}, ends(), [])
+    assert problem[0].startswith("direction")
+    assert structural_problem("has-type", general, kind, "q", {"position": 0, "text": "q"}, ends(), []) is None
+
+
+def test_shortcut_past_an_intermediate_node_is_dropped():
+    links = [(frozenset({"a"}), "has-level", frozenset({"t"})), (frozenset({"t"}), "has-level", frozenset({"b"}))]
+    assert check(type="has-level", links=links) == ("shortcut: an intermediate node already links them with has-level",
+                                                    False)
+
+
+def test_free_text_types_are_not_checked_for_direction():
+    links = [(frozenset({"b"}), "covers", frozenset({"a"}))]
+    assert check(links=links) is None
+
+
+def test_names_abbreviations_and_aliases_count_as_mentions():
+    assert mentions("PA applies in the B region.", A) and mentions("PA applies in the B region.", B)
+    assert not mentions("Nothing here.", A)
+
+
+V = {"verdict": "accept", "quote": "Plan A covers Region B", "passage": 4, "confidence": "high"}
+
+
+def test_clean_accept_has_no_flags():
+    assert quote_flags(V, P, (0, 10), A, B, "covers", False) == []
+
+
+@pytest.mark.parametrize("verdict,passage,window,type,merged,flag", [
+    ({**V, "quote": "invented words"}, P, (0, 10), "covers", False, "quote is not in"),
+    (V, P, (5, 10), "covers", False, "outside the provenance window"),
+    (V, {"position": 4, "text": "Plan A covers Region B"}, (0, 10), "covers", False, None),
+    ({**V, "confidence": "low"}, P, (0, 10), "covers", False, "confidence is low"),
+    (V, {"position": 4, "text": "Plan A | Region: Region B | Plan A covers Region B"}, (0, 10), "covers", False,
+     "table row"),
+    (V, P, (0, 10), "accepts-level", False, "accepts-level"),
+    (V, P, (0, 10), "covers", True, "merged node"),
+])
+def test_doubtful_accepts_are_flagged(verdict, passage, window, type, merged, flag):
+    flags = quote_flags(verdict, passage, window, A, B, type, merged)
+    assert (flag is None and flags == []) or any(flag in f for f in flags)
+
+
+def test_passage_naming_only_one_end_is_flagged():
+    p = {"position": 4, "text": "Plan A covers it."}
+    flags = quote_flags({**V, "quote": "Plan A covers it"}, p, (0, 10), A, B, "covers", False)
+    assert flags == ["passage [4] does not name both nodes"]

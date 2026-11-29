@@ -32,6 +32,7 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql+psycopg:///kg")
 MAX_ATTEMPTS = int(_f("KG_MAX_ATTEMPTS", 3))  # A1, A7
 AUTO_APPROVE = os.environ.get("KG_AUTO_APPROVE", "false").lower() in ("true", "1", "yes")  # Auto approve held-out drafts without human review
 GENERATE_CHUNK = int(_f("KG_GENERATE_CHUNK", 30))  # passages per Agent 1 call; one reply cannot cover a whole PDF
+GENERATE_PARALLEL = int(_f("KG_GENERATE_PARALLEL", 6))  # Agent 1 calls in flight per batch after the first chunk
 BERT_MIN_P = _f("KG_BERT_MIN_P", 0.90)  # A2
 BERT_MIN_R = _f("KG_BERT_MIN_R", 0.90)  # A2
 SPAN_MAX_SENTENCES = 3  # A3
@@ -55,13 +56,22 @@ CLAUDE_MODEL = os.environ.get("KG_CLAUDE_MODEL", "claude-opus-5-5")
 CLAUDE_EFFORT = os.environ.get("KG_CLAUDE_EFFORT", "low")  # low | medium | high | xhigh | max; low: ~30-100 s calls at medium
 # Agent 2's contradiction and edge checks, prompt proposals and the merge judge: short judgements, so a faster model
 CHECK_CLAUDE_MODEL = os.environ.get("KG_CHECK_CLAUDE_MODEL", "claude-sonnet-5-5")
+# Agent 2's relation checks (round 1 and the review debate); separate from Agent 1's model
+CRITIC_CLAUDE_MODEL = os.environ.get("KG_CRITIC_CLAUDE_MODEL", "claude-opus-5-5")
+CRITIC_EFFORT = os.environ.get("KG_CRITIC_EFFORT", "low")
+PAGE_PASSAGES = int(_f("KG_PAGE_PASSAGES", 15))  # passages per "page": passages carry no PDF page number
+REVIEW_ROUNDS = int(_f("KG_REVIEW_ROUNDS", 3))  # critic turns in a relation review before it needs a person
+REVIEW_TOOL_CALLS = int(_f("KG_REVIEW_TOOL_CALLS", 6))  # tool calls per review turn
+# OCR of scanned PDF pages only (pages with no text layer); text pages are read as they are
+OCR_CLAUDE_MODEL = os.environ.get("KG_OCR_CLAUDE_MODEL", "claude-sonnet-5-5")
+SCAN_MIN_CHARS = int(_f("KG_SCAN_MIN_CHARS", 20))  # a page with fewer text-layer characters is a scan
 EXTRACTOR_CLAUDE_MODEL = os.environ.get("KG_EXTRACTOR_CLAUDE_MODEL", "claude-3-5-haiku-latest")
 LLM_BASE_URL = os.environ.get("KG_LLM_BASE_URL", "http://localhost:11434/v1")
 LLM_MODEL = os.environ.get("KG_LLM_MODEL", "qwen2.5:14b-instruct")
 LLM_API_KEY = os.environ.get("KG_LLM_API_KEY", "")
 
 OUTBOX_MAX_ATTEMPTS = int(_f("KG_OUTBOX_MAX_ATTEMPTS", 10))  # A15/D6: then the event is parked and logged
-WORKER_CONCURRENCY = int(_f("KG_WORKER_CONCURRENCY", 4))  # outbox events delivered in parallel (LLM calls overlap)
+WORKER_CONCURRENCY = int(_f("KG_WORKER_CONCURRENCY", 8))  # outbox events delivered in parallel (LLM calls overlap)
 MAPPING_CONCURRENCY = int(_f("KG_MAPPING_CONCURRENCY", 2))  # questions answered in parallel by the fast lane
 
 # Agents that run as Deep Agents harnesses (tool calls) instead of one JSON call: generator,critic,judge,mapper

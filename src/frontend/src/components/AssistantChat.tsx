@@ -134,7 +134,9 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ showToast }) => {
     setFile(null)
     try {
       const res = await sendChat(message, history, attached)
-      setTurns((prev) => prev.map((t) => (t.id === id ? { ...t, text: res.reply, actions: res.actions, pending: false } : t)))
+      setTurns((prev) => prev.map((t) => (t.id === id
+        ? { ...t, text: res.reply, actions: res.actions, status: res.status, sources: res.sources, pending: false }
+        : t)))
     } catch (err: any) {
       setTurns((prev) => prev.filter((t) => t.id !== id))
       showToast(err.message || 'The assistant could not answer', 'error')

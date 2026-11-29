@@ -32,8 +32,11 @@ def test_upload_to_committed_nodes(db):  # case 4, case 12, case 25, case 37 end
     assert "NoRevisionNeeded" in p.events()  # 0 critiques
 
 
+PARAPHRASE = "At most 5 s is the login timeout."  # not verbatim, so the critic must run BERTScore on it
+
+
 def test_batch_uses_the_active_prompt_and_drafts_wait_in_generated(db):
-    p = Pipeline(db)
+    p = Pipeline(db, generator=FakeGenerator(nodes=[node("Login timeout", PARAPHRASE)]))
     p.scorer.down = True  # verification cannot run, so the batch stays Running with Generated drafts
     doc_id = p.upload(DOC)
     p.run()
@@ -60,7 +63,7 @@ def test_zero_drafts_settles_at_once(db):  # C6 quantity
 
 
 def test_model_outage_does_not_consume_the_attempt_and_redelivery_is_idempotent(db):  # case 17
-    p = Pipeline(db)
+    p = Pipeline(db, generator=FakeGenerator(nodes=[node("Login timeout", PARAPHRASE)]))
     p.scorer.down = True
     p.upload(b"The login timeout is at most 5 s.")
     p.run()

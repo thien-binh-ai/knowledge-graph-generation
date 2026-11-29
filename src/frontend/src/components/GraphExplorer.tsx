@@ -10,6 +10,7 @@ import {
   Minimize2,
   Network,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
@@ -40,6 +41,15 @@ interface SimNode {
   radius: number
   color: string
   entityData?: GraphNode
+  isolated?: boolean // no relation to any shown node: laid out in the separate zone below the graph
+}
+
+interface IsolatedZone {
+  x: number
+  y: number
+  w: number
+  h: number
+  count: number
 }
 
 interface SimLink {
@@ -120,6 +130,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
   const draggedNodeRef = useRef<SimNode | null>(null)
   const dragStartPosRef = useRef({ x: 0, y: 0 })
   const hoveredNodeRef = useRef<SimNode | null>(null)
+  const isolatedZoneRef = useRef<IsolatedZone | null>(null)
 
   const fetchData = async (isInitial = false) => {
     setLoading(true)
@@ -138,12 +149,25 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
 
       // Only re-calculate layout positions if initial load or node count/set changed
       const currentIds = new Set(simNodesRef.current.map((n) => n.id))
+      const fetchedIds = new Set(fetchedNodes.map((n) => n.id))
+      const linked = new Set<string>()
+      fetchedRels.forEach((r) => {
+        if (fetchedIds.has(r.source) && fetchedIds.has(r.target)) {
+          linked.add(r.source)
+          linked.add(r.target)
+        }
+      })
+      // a node gaining its first relation (or losing its last) moves between the graph and the isolated zone
+      const isolationChanged = simNodesRef.current.some((n) => !!n.isolated === linked.has(n.id))
       const hasStructureChanged =
         fetchedNodes.length !== simNodesRef.current.length ||
-        fetchedNodes.some((n) => !currentIds.has(n.id))
+        fetchedNodes.some((n) => !currentIds.has(n.id)) ||
+        isolationChanged
 
-      if (isInitial || hasStructureChanged) {
+      if (isInitial || simNodesRef.current.length === 0) {
         rebuildSimulation(fetchedNodes, fetchedRels, layoutMode)
+      } else if (hasStructureChanged) {
+        mergeIntoCanvas(fetchedNodes, fetchedRels)
       } else {
         // Soft update metadata and links without resetting node (x, y) coordinates
         const nodeMap = new Map(simNodesRef.current.map((n) => [n.id, n]))
@@ -263,6 +287,42 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
     }
   }
 
+  // Grid of nodes without relations, below the lowest connected node, grouped by type then name
+  const layoutIsolated = (
+    isolated: SimNode[],
+    connected: SimNode[],
+    mode: GraphLayoutMode,
+    canvasW: number,
+    canvasH: number
+  ) => {
+    if (isolated.length === 0) {
+      isolatedZoneRef.current = null
+      return
+    }
+    isolated.sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name, 'vi'))
+    const spacingX = 170
+    const spacingY = 105
+    const cols = Math.max(1, Math.min(isolated.length, Math.floor((canvasW - 140) / spacingX)))
+    const rows = Math.ceil(isolated.length / cols)
+    const lowest = connected.length ? Math.max(...connected.map((n) => n.y)) : 0
+    // force layout spreads from the centre after this runs, so keep the zone clear of it
+    const top = Math.max(lowest + 130, mode === 'force' ? canvasH / 2 + 380 : 60)
+    const startX = canvasW / 2 - ((cols - 1) * spacingX) / 2
+    isolated.forEach((n, i) => {
+      n.x = startX + (i % cols) * spacingX
+      n.y = top + 60 + Math.floor(i / cols) * spacingY
+      n.vx = 0
+      n.vy = 0
+    })
+    isolatedZoneRef.current = {
+      x: startX - spacingX / 2,
+      y: top,
+      w: cols * spacingX,
+      h: rows * spacingY + 25,
+      count: isolated.length,
+    }
+  }
+
   // Build entity circular nodes and direct edge relations (label on edge)
   const rebuildSimulation = (
     fetchedNodes: GraphNode[],
@@ -311,11 +371,108 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
       }
     })
 
+    // 3. Nodes with no relation go to their own zone, so the graph shows only what is connected
+    const linkedIds = new Set<string>()
+    newLinks.forEach((l) => {
+      linkedIds.add(l.source.id)
+      linkedIds.add(l.target.id)
+    })
+    entitySimNodes.forEach((n) => {
+      n.isolated = !linkedIds.has(n.id)
+    })
+    const connected = entitySimNodes.filter((n) => !n.isolated)
+    const isolated = entitySimNodes.filter((n) => n.isolated)
+
     // Apply layout coordinates deterministically
-    applyLayoutToNodes(currentMode, entitySimNodes, canvasW, canvasH, prevMap)
+    applyLayoutToNodes(currentMode, connected, canvasW, canvasH, prevMap)
+    layoutIsolated(isolated, connected, currentMode, canvasW, canvasH)
 
     simNodesRef.current = entitySimNodes
     simLinksRef.current = newLinks
+  }
+
+  // Live update while documents build: nodes already on the canvas keep their place; only new nodes, and
+  // nodes moving between the graph and the isolated zone, are placed. "Sắp xếp lại" runs the full layout.
+  const mergeIntoCanvas = (fetchedNodes: GraphNode[], fetchedRels: GraphRelation[]) => {
+    const canvasW = canvasRef.current ? canvasRef.current.width : 1300
+    const prev = new Map(simNodesRef.current.map((n) => [n.id, n]))
+    const fetchedIds = new Set(fetchedNodes.map((n) => n.id))
+    const linked = new Set<string>()
+    fetchedRels.forEach((r) => {
+      if (fetchedIds.has(r.source) && fetchedIds.has(r.target)) {
+        linked.add(r.source)
+        linked.add(r.target)
+      }
+    })
+
+    const kept: SimNode[] = []
+    const placeInGraph: SimNode[] = []
+    const placeInZone: SimNode[] = []
+    fetchedNodes.forEach((n) => {
+      const old = prev.get(n.id)
+      const isolated = !linked.has(n.id)
+      const sim: SimNode = old ?? {
+        id: n.id, kind: 'entity', name: n.name, type: n.type, x: 0, y: 0, vx: 0, vy: 0, radius: 26,
+        color: getNodeColor(n.type), entityData: n,
+      }
+      Object.assign(sim, { entityData: n, name: n.name, type: n.type, color: getNodeColor(n.type) })
+      if (old && !!old.isolated === isolated) kept.push(sim)
+      else (isolated ? placeInZone : placeInGraph).push(sim)
+      sim.isolated = isolated
+    })
+    const all = [...kept, ...placeInGraph, ...placeInZone]
+    const byId = new Map(all.map((n) => [n.id, n]))
+    const links: SimLink[] = []
+    fetchedRels.forEach((rel) => {
+      const s = byId.get(rel.source)
+      const t = byId.get(rel.target)
+      if (s && t) links.push({ id: rel.id, source: s, target: t, label: rel.type, relationData: rel })
+    })
+
+    // The zone moves down only if a node joining the graph lands below its top edge
+    const graphNodes = all.filter((n) => !n.isolated)
+    const placed = new Set(kept.map((n) => n.id))
+    const occupied = (x: number, y: number) => graphNodes.some((o) => placed.has(o.id) && Math.hypot(o.x - x, o.y - y) < 70)
+    placeInGraph.forEach((n) => {
+      // next to a node it is linked to and that already has a place; else at the end of its tier's row
+      const anchor = links
+        .map((l) => (l.source === n ? l.target : l.target === n ? l.source : null))
+        .find((o) => o && placed.has(o.id) && !o.isolated)
+      let x: number
+      let y: number
+      if (anchor) {
+        let a = 0
+        do {
+          x = anchor.x + Math.cos(a) * 140
+          y = anchor.y + 90 + Math.sin(a) * 40
+          a += Math.PI / 4
+        } while (occupied(x, y) && a < 4 * Math.PI)
+      } else {
+        const tier = TIER_META[getNodeTier(n.type, n.name)]
+        const row = graphNodes.filter((o) => placed.has(o.id) && Math.abs(o.y - tier.y) < 30)
+        y = tier.y
+        x = row.length ? Math.max(...row.map((o) => o.x)) + 180 : canvasW / 2
+      }
+      n.x = x
+      n.y = y
+      n.vx = 0
+      n.vy = 0
+      placed.add(n.id)
+    })
+
+    const isolated = all.filter((n) => n.isolated)
+    const zone = isolatedZoneRef.current
+    const lowest = graphNodes.length ? Math.max(...graphNodes.map((n) => n.y)) : 0
+    if (isolated.length === 0) {
+      isolatedZoneRef.current = null
+    } else if (!zone || lowest + 60 > zone.y || placeInZone.length) {
+      layoutIsolated(isolated, graphNodes, layoutMode, canvasW, canvasRef.current ? canvasRef.current.height : 740)
+    } else {
+      isolatedZoneRef.current = { ...zone, count: isolated.length }
+    }
+
+    simNodesRef.current = all
+    simLinksRef.current = links
   }
 
   const switchLayout = (mode: GraphLayoutMode) => {
@@ -379,11 +536,12 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
         const damping = 0.84
         const centerGravity = 0.003
 
-        // 1. Repulsion between all node pairs
-        for (let i = 0; i < simNodes.length; i++) {
-          for (let j = i + 1; j < simNodes.length; j++) {
-            const n1 = simNodes[i]
-            const n2 = simNodes[j]
+        // 1. Repulsion between all node pairs (nodes without relations stay in their zone)
+        const moving = simNodes.filter((n) => !n.isolated)
+        for (let i = 0; i < moving.length; i++) {
+          for (let j = i + 1; j < moving.length; j++) {
+            const n1 = moving[i]
+            const n2 = moving[j]
             const dx = n2.x - n1.x
             const dy = n2.y - n1.y
             const distSq = dx * dx + dy * dy || 1
@@ -420,7 +578,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
         }
 
         // 3. Center gravity & update velocity
-        for (const n of simNodes) {
+        for (const n of moving) {
           if (draggedNodeRef.current === n) continue
           n.vx += (cx - n.x) * centerGravity
           n.vy += (cy - n.y) * centerGravity
@@ -430,6 +588,13 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
 
           n.x += n.vx
           n.y += n.vy
+
+          // keep connected nodes out of the zone of nodes without relations
+          const z = isolatedZoneRef.current
+          if (z && n.y > z.y - n.radius - 30) {
+            n.y = z.y - n.radius - 30
+            n.vy = Math.min(n.vy, 0)
+          }
         }
       }
 
@@ -458,6 +623,26 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
           ctx.textAlign = 'left'
           ctx.fillText(tm.title, 40, tm.y - 32)
         })
+        ctx.restore()
+      }
+
+      // Zone for nodes without relations
+      const zone = isolatedZoneRef.current
+      if (zone) {
+        ctx.save()
+        ctx.fillStyle = 'rgba(100, 116, 139, 0.06)'
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)'
+        ctx.setLineDash([6, 6])
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.roundRect(zone.x, zone.y, zone.w, zone.h, 10)
+        ctx.fill()
+        ctx.stroke()
+        ctx.font = 'bold 10px JetBrains Mono, monospace'
+        ctx.fillStyle = '#94a3b8'
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'top'
+        ctx.fillText(`NODE CHƯA CÓ RELATION (${zone.count})`, zone.x + 14, zone.y + 10)
         ctx.restore()
       }
 
@@ -685,6 +870,16 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
     transformRef.current = { x: 0, y: 0, scale: 1 }
   }
 
+  const shownIds = new Set(nodes.map((n) => n.id))
+  const linkedIds = new Set<string>()
+  relations.forEach((r) => {
+    if (shownIds.has(r.source) && shownIds.has(r.target)) {
+      linkedIds.add(r.source)
+      linkedIds.add(r.target)
+    }
+  })
+  const isolatedCount = nodes.filter((n) => !linkedIds.has(n.id)).length
+
   const filteredNodes = nodes.filter(
     (n) =>
       n.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -718,6 +913,15 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
           </div>
           <div style={{ fontSize: '1.5rem', fontWeight: 700, color: '#f59e0b', marginTop: '0.2rem' }}>
             {relations.length}
+          </div>
+        </div>
+
+        <div className="card" style={{ padding: '0.875rem 1.25rem' }}>
+          <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <Layers size={14} color="#94a3b8" /> Nodes Without Relations
+          </div>
+          <div style={{ fontSize: '1.5rem', fontWeight: 700, color: '#94a3b8', marginTop: '0.2rem' }}>
+            {isolatedCount}
           </div>
         </div>
 
@@ -844,6 +1048,14 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
                   onClick={resetView}
                 >
                   <Minimize2 size={13} /> Center
+                </button>
+                <button
+                  className="btn btn-secondary btn-sm"
+                  style={{ padding: '0.2rem 0.45rem' }}
+                  title="Tính lại vị trí của mọi node theo bố cục đang chọn. Khi đang build, node mới chỉ được thêm vào, các node cũ giữ nguyên chỗ."
+                  onClick={() => rebuildSimulation(nodes, relations, layoutMode)}
+                >
+                  <RotateCcw size={13} /> Sắp xếp lại
                 </button>
 
                 <span style={{ borderLeft: '1px solid var(--border)', height: '16px', margin: '0 0.2rem' }} />

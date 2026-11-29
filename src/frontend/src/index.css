@@ -807,10 +807,49 @@ code, pre, .font-mono {
   margin: 0; padding: 0.5rem 0.7rem; max-height: 16rem; overflow: auto; border-top: 1px solid var(--border);
   font-size: 0.75rem; white-space: pre-wrap; word-break: break-word;
 }
-.reply { line-height: 1.55; }
-.reply p { margin: 0 0 0.5rem; }
-.reply ul, .reply ol { margin: 0 0 0.5rem; padding-left: 1.2rem; }
-.reply li { margin: 0.2rem 0; }
+/* Assistant reply: the answer first, then its details as an easy-to-scan list */
+.reply { max-width: 72ch; line-height: 1.65; color: var(--text-main); }
+.reply p { margin: 0 0 0.65rem; }
+.reply > p:first-child { font-size: 0.95rem; }
+.reply ul, .reply ol {
+  margin: 0.15rem 0 0.75rem;
+  padding: 0.7rem 0.9rem;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.reply li { position: relative; padding-left: 1.15rem; color: var(--text-main); }
+.reply ul > li::before {
+  content: "";
+  position: absolute;
+  left: 0.15rem;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.reply ol { counter-reset: step; }
+.reply ol > li { padding-left: 1.75rem; counter-increment: step; }
+.reply ol > li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0.12em;
+  display: grid;
+  place-items: center;
+  width: 1.3rem;
+  height: 1.3rem;
+  border-radius: 50%;
+  background: var(--primary-glow);
+  color: var(--primary);
+  font-size: 0.72rem;
+  font-weight: 650;
+}
 .reply > :last-child { margin-bottom: 0; }
 .reply strong { font-weight: 650; }
 .agent-steps { margin-top: 0.5rem; }

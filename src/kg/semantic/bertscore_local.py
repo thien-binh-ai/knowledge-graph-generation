@@ -4,14 +4,14 @@ from kg.shared import settings
 
 
 def _device() -> str:
-    """CUDA, then Apple GPU (MPS), then CPU. deberta-xlarge is ~7.8 s per pair on a laptop CPU, ~3 s on MPS."""
+    """CUDA, else CPU. MPS is not picked by default: on real (draft, span) pairs of 150–650 tokens on an
+    M-series laptop, deberta-xlarge took ~13 s per pair on MPS (fp32 or fp16) and ~5.6 s on CPU.
+    KG_BERT_DEVICE=mps still forces it."""
     import torch
 
     if settings.BERT_DEVICE != "auto":
         return settings.BERT_DEVICE
-    if torch.cuda.is_available():
-        return "cuda"
-    return "mps" if torch.backends.mps.is_available() else "cpu"
+    return "cuda" if torch.cuda.is_available() else "cpu"
 
 
 class LocalBertScorer:
