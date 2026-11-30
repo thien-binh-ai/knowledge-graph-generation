@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import text
 
 from kg.api import documents
+from kg.api.verify_result import Branch, Leaf, VerifyResult, quote_problems  # noqa: F401  (tests import them here)
 from kg.construction.domain.edge_checks import normalize
 from kg.graph.public import GraphQueries
 from kg.intake.application.upload_document import upload_document
@@ -53,6 +54,53 @@ def language(text: str) -> str:
     return "vi" if _VI_LETTERS & set(text.lower()) else "en"
 MAP_WAIT_S = 30  # the worker usually answers in 1-3 s; past this the assistant reports the question as pending
 HISTORY_TURNS = 10
+VERIFY_TARGETS = 4  # targets checked per verify call, in parallel; each is one model call
+
+# The fast path for a turn where the user gives their own data: one model call per step, no agent loop. An agent
+# run spent ~45 s, most of it in round trips between steps; here mapping, picking, verifying and writing take one
+# call each. Any other turn, or a pick that finds no target, goes to the assistant agent as before.
+GOAL = """Does the user give values of their own (a score, an amount, a count, a status they have) and ask whether
+those reach, qualify for or allow something? If so, write what they want to reach as a short search phrase in their
+own words, without the values. Reply with JSON only: {"goal": str}; "" when the message is anything else (a plain
+question, a request about documents, a greeting)."""
+
+PICK = """Does the user's message give values of their own (a score, an amount, a count, a status they have) and ask
+whether those reach, qualify for or allow something? If so, pick the targets: what the user asks to reach, that is the
+level or category of a scheme they name (one target), or, when they ask which one they reach, every level of that
+scheme. A target is a thing to obtain, never a quantity the user gave (a score, an average, a rating): those are
+values to check, not targets. Choose only from the listed nodes, by id. Reply with JSON only:
+{"user_data": true|false, "targets": [id, ...]} with at most 4 targets, best first, and [] when none fits."""
+
+REPLY = """You talk with someone who asked whether their own data reaches something the documents describe. The
+check is already done; you put it into words, as a helpful person who knows the rules well. Use only what the check
+gives, and never change a result.
+
+The check gives the options the user could reach, numbered, each with its result (true, false, unknown) and its
+checklist: the conditions still to meet on the closest way to reach it, in order (empty when it is reached).
+
+Write:
+- message: the assessment, one or two short sentences. For an unknown result use careful words ("you may be able
+  to", "the highest you could reach is"), never a promise; for true or false be plain and sure. When several
+  options are open, say which is the highest the user could reach and what decides between them.
+- lead: the number of the option the checklist is for: the one the user asked about, or else the highest they
+  could still reach.
+- checklist_title: one short line introducing the lead option's checklist ("To get <option>, you need:"); "" when
+  its checklist is empty.
+- checklist: one item per entry of the lead option's checklist, same order and same count. Each item restates that
+  condition as a plain instruction, keeping every number, level and unit it has. Add nothing, drop nothing.
+- others: one short sentence on the other open options and the value that decides them; "" when there are none.
+- question: one short closing sentence asking for the missing values, only when something is unknown; else "".
+
+Name each option by its descriptive name only: the word that says what it is (often in its aliases, inside the
+brackets after a number or type label), joined to the scheme's name, as a person would say it. Never write its
+type, class or number label ("Type II", "Level 3"), in any language, a node name, a bracketed code, an abbreviation
+the user did not use, or an id. When the user named it, use their words. Leave out amounts, quotas, dates and
+procedure unless the user asked. No headings, no bold, no emoji, never mention a graph, nodes, a check or tools.
+Match the user's language and how they address themselves and you.
+
+Reply with JSON only: {"verdict": "true"|"false"|"unknown", "message": str, "lead": int, "checklist_title": str,
+"checklist": [str], "others": str, "question": str}. verdict: the lead option's result, exactly as the check gives
+it; your message must say that and nothing else about it."""
 
 SYSTEM = """You are the assistant of a knowledge-graph workbench. Users upload regulation and requirement documents;
 background agents turn them into a knowledge graph (Agent 1 drafts nodes, Agent 2 verifies them, a judge merges
@@ -67,6 +115,8 @@ You work through tools:
 - get_node(node_id): all facts of one node; ask_graph shows only the first 5, so open a node before saying
   it lacks something.
 - get_neighbors(node_id): the relations of a node, to walk to its levels, conditions, tables and definitions.
+- verify(target_ids): Agent 4 checks the user's data against each target node and returns, per target, a tree
+  of its conditions with the user's values and the result true (reached), false (not reached) or unknown.
 - list_documents() and document_status(document_id): what has been uploaded and how far generation is.
 
 Rules:
@@ -77,7 +127,14 @@ Rules:
   language, that you could not find this in the documents you have, and suggest asking another way or sending the
   related document. Do
   not mention near or related topics, and do not guess.
-- When the user gives their own data and asks what it qualifies for, follow the skill check-user-data.
+- When the user gives their own data and asks what it qualifies for, reaches or is allowed to do, follow the
+  skill check-user-data: ask_graph for the targets, then verify. Never compare conditions yourself, and never
+  change a result verify returns. Set status from verify's result: answered when a target the user asked about
+  is true, needs_info when it is unknown, answered when it is false (the reply then says it is not reached).
+- When you write from a verify result, name the target the way the user did; when the user did not name it, use
+  the parent's name with its abbreviation spelled out as the documents define it, plus the level's own words
+  (its name or aliases), and the document's label for the level in brackets on first mention. Never show a raw
+  node name.
 - When the question is about one level, type, grade or category of something, the answer is its own facts plus
   the general conditions of what it belongs to: open it with get_node, call get_neighbors, and follow incoming
   has-level / has-type / part-of up (through a table or set node too) to the parent, then get_node the parent.
@@ -169,6 +226,18 @@ def layout(reply: Reply) -> str:
     return text
 
 
+def checklist_items(leaves, written) -> list[str]:
+    """The checklist as shown: the writer's wording for each condition when it kept the condition's numbers, else the
+    condition itself. Count and order always follow the conditions, so no step is dropped, added or reordered."""
+    written = written if isinstance(written, list) and len(written) == len(leaves) else [None] * len(leaves)
+    out = []
+    for leaf, text in zip(leaves, written):
+        numbers = re.findall(r"\d+(?:[.,]\d+)?", leaf.condition)
+        ok = isinstance(text, str) and text.strip() and all(n in text for n in numbers)
+        out.append(text.strip() if ok else f"{leaf.var}: {leaf.condition}".strip(": "))
+    return out
+
+
 def _seen_nodes(actions: list[dict]) -> set[str]:
     """Node names the tools actually returned in this turn; a point may cite only these."""
     names: set[str] = set()
@@ -190,7 +259,17 @@ def _known(node: str, seen: set[str]) -> bool:
     return n in seen or any(n in s or s in n or (len(core) >= 4 and s.startswith(core)) for s in seen)
 
 
-def compose(reply: Reply, actions: list[dict], question: str = "") -> dict:
+def verify_mismatch(reply: Reply, verified: list[VerifyResult]) -> bool:
+    """The reply contradicts verify: it says answered while every target is unknown, or asks for more data while
+    no target is unknown. False when verify did not run."""
+    if not verified:
+        return False
+    results = {v.result for v in verified}
+    return (reply.status == "answered" and results == {"unknown"}) or \
+        (reply.status == "needs_info" and "unknown" not in results)
+
+
+def compose(reply: Reply, actions: list[dict], question: str = "", verified: list | None = None) -> dict:
     """The message shown to the user: the assistant's own words, unchanged. Its facts are checked against what the
     tools returned; when one cites a node no tool returned (it would be invented), the reply is not shown.
     not_found is only that: the assistant's own kind words, no sources; one that still cites nodes (near topics)
@@ -200,6 +279,8 @@ def compose(reply: Reply, actions: list[dict], question: str = "") -> dict:
         own = reply.message.strip()
         return {"reply": own if own and not reply.points else fallback["not_found"], "status": "not_found",
                 "sources": [], "dropped_points": len(reply.points)}
+    if verify_mismatch(reply, verified or []):  # the reply would not say what verify decided
+        return {"reply": fallback["unsure"], "status": "unverified", "sources": [], "dropped_points": 0}
     seen = {normalize(n) for n in _seen_nodes(actions)}
     invented = [p for p in reply.points if p.node and not _known(p.node, seen)]
     if invented:
@@ -208,13 +289,20 @@ def compose(reply: Reply, actions: list[dict], question: str = "") -> dict:
     return {"reply": layout(reply), "status": reply.status, "sources": sources, "dropped_points": 0}
 
 
+def _fast_llm():
+    from kg.semantic.llm_anthropic import AnthropicLlm
+
+    return AnthropicLlm(model=settings.CHECK_CLAUDE_MODEL, effort=None)
+
+
 def _model():
     from kg.harness.chat_models import chat_model  # deepagents is heavy; load it on the first chat, not at import
 
     return chat_model(settings.CHECK_CLAUDE_MODEL, effort="low", timeout=120)
 
 
-def _tools(request: Request, attachment: tuple[str, bytes] | None) -> list:
+def _tools(request: Request, attachment: tuple[str, bytes] | None, message: str = "",
+           verified: list | None = None) -> list:
     engine = request.app.state.engine
     uploaded: dict = {}
 
@@ -257,6 +345,38 @@ def _tools(request: Request, attachment: tuple[str, bytes] | None) -> list:
         root = graph.get_root(node_id)
         return graph.relations_of(root["id"]) if root else [{"error": "no such node"}]
 
+    def node_texts(node_id: str) -> list[str] | None:
+        try:
+            node = graph.get_root(str(UUID(node_id)))
+        except ValueError:
+            return None
+        return None if node is None else [*node["facts"], *node["invariants"]]
+
+    def verify(target_ids: list[str]) -> list[dict]:
+        """Check the user's data against each target node from ask_graph (Agent 4, verify). For each target it
+        returns a tree of the target's conditions, each compared with the user's value, and the result: true
+        (reached), false (not reached) or unknown (a value is missing). Use it whenever the user gives their own
+        data and asks what it reaches; never compare the conditions yourself."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        from kg.api import verify as agent4
+
+        def one(target: str) -> dict:
+            try:
+                result = agent4.verify(graph, target, message)
+                if verified is not None:
+                    verified.append(result)
+                return agent4.compact(result)
+            except Exception as e:  # noqa: BLE001 - the model down or an unreadable reply: this target stays unknown
+                return {"target_id": target, "result": "unknown", "error": str(e)[:300]}
+
+        targets = target_ids[:VERIFY_TARGETS]
+        unknown = [{"target_id": t, "result": "unknown", "error": "no such node: pass an id from ask_graph"}
+                   for t in targets if node_texts(t) is None]
+        targets = [t for t in targets if node_texts(t) is not None]
+        with ThreadPoolExecutor(max_workers=max(1, len(targets))) as pool:  # targets are checked in parallel
+            return [*pool.map(one, targets), *unknown]
+
     def upload_document_() -> dict:
         """Upload the file attached to the current message. Parsing and node generation start in the background."""
         if attachment is None:
@@ -291,14 +411,127 @@ def _tools(request: Request, attachment: tuple[str, bytes] | None) -> list:
         return {"document_id": document_id, "state": doc.state, "built_version": doc.built_version,
                 "node_drafts": {s: n for s, n in drafts}}
 
-    return [ask_graph, get_node, get_neighbors, upload_document_, list_documents, document_status]
+    return [ask_graph, get_node, get_neighbors, verify, upload_document_, list_documents, document_status]
+
+
+def _options(graph, candidates: list[dict]) -> list[dict]:
+    """The mapper's candidates and the levels or types under them (one step more through a table or set node),
+    so a level the search ranked low is still offered: [{id, name, aliases}]."""
+    seen: set[str] = set()
+    out: list[dict] = []
+
+    def add(node: dict | None) -> None:
+        if node and node["id"] not in seen:
+            seen.add(node["id"])
+            out.append({"id": node["id"], "name": node["name"], "aliases": node["aliases"][:3]})
+
+    for c in candidates:
+        node = graph.get_root(c["node_id"])
+        add(node)
+        for rel in graph.relations_of(node["id"]) if node else []:
+            if rel["direction"] == "out" and rel["type"] in ("has-level", "has-type"):
+                below = graph.get_root(rel["node_id"])
+                add(below)
+                for rel2 in graph.relations_of(below["id"]) if below else []:
+                    if rel2["direction"] == "out" and rel2["type"] in ("has-level", "has-type"):
+                        add(graph.get_root(rel2["node_id"]))
+    return out
+
+
+def _pick(llm, said: str, candidates: list[dict], graph) -> list[str]:
+    """The target node ids for a user-data turn, from the candidates and the levels under them; [] when the turn
+    is not about the user's own data or nothing fits."""
+    options = _options(graph, candidates)
+    if not options:
+        return []
+    # short ids ("n1"): a model copying a uuid back sometimes changed a character, and the target was lost
+    listed = [{"id": f"n{k}", **{f: o[f] for f in ("name", "aliases")}} for k, o in enumerate(options, 1)]
+    pick = llm.complete_json(PICK, f"User's messages:\n{said}\n\nNodes:\n{json.dumps(listed, ensure_ascii=False)}")
+    if not pick.get("user_data"):
+        return []
+    by_short = {f"n{k}": o["id"] for k, o in enumerate(options, 1)}
+    return list(dict.fromkeys(by_short[i] for i in pick.get("targets") or [] if i in by_short))[:VERIFY_TARGETS]
+
+
+def fast_check(engine, message: str, said: str, llm=None) -> dict | None:
+    """The user-data turn in four calls: map, pick, verify (in parallel), reply. None when the turn is not about the
+    user's own data, the mapping is not ready, or no target fits: the assistant agent then takes the turn."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from kg.api import verify as agent4
+
+    llm = llm or _fast_llm()
+    graph, actions = GraphQueries(engine), []
+    started = time.monotonic()
+    # `said` is every user turn so far: a follow-up that gives the missing values is mapped, picked and verified
+    # together with the question it answers. The user's goal alone is mapped too, in parallel: in a message full of
+    # values the thing they want to reach is a few words, and the full message ranks the values' nodes above it.
+    goal = str(llm.complete_json(GOAL, said).get("goal", "")).strip()
+    if not goal:  # no goal to reach: not a user-data turn, the assistant answers
+        return None
+    requests = [receive_input(SqlMappingUnitOfWork(engine), q) for q in dict.fromkeys([said, goal])]
+    deadline = time.monotonic() + MAP_WAIT_S
+    while any(r.state == "Received" for r in requests) and time.monotonic() < deadline:
+        time.sleep(0.1)
+        with SqlMappingUnitOfWork(engine) as uow:
+            requests = [uow.requests.get(r.id) for r in requests]
+    candidates = [c for r in reversed(requests) if r.state != "Received" for c in r.candidates]  # the goal's first
+    if not candidates:
+        return None
+    actions.append({"step": 1, "tool": "ask_graph", "args": {"question": goal or said},
+                    "result": {"state": requests[-1].state, "candidates": candidates},
+                    "ms": int((time.monotonic() - started) * 1000)})
+    t = time.monotonic()
+    targets = _pick(llm, said, candidates, graph)
+    if not targets:
+        return None
+    actions.append({"step": 2, "tool": "pick_targets", "args": {}, "result": targets,
+                    "ms": int((time.monotonic() - t) * 1000)})
+    t = time.monotonic()
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        results = list(pool.map(lambda i: agent4.verify(graph, i, said, llm=llm), targets))
+    actions.append({"step": 3, "tool": "verify", "args": {"target_ids": targets},
+                    "result": [agent4.compact(v) for v in results], "ms": int((time.monotonic() - t) * 1000)})
+    t = time.monotonic()
+    options = [{"n": k, **d, "checklist": [{"quantity": x.var, "condition": x.condition, "user_value": x.user_value,
+                                             "status": "not met" if x.result == "false" else "missing"}
+                                            for x in agent4.checklist(v)]}
+               for k, (d, v) in enumerate(zip(agent4.digest(graph, results)["targets"], results), 1)]
+    for o in options:
+        o.pop("met", None), o.pop("not_met", None), o.pop("missing", None)
+    out = llm.complete_json(REPLY, f"User's messages:\n{said}\n\nThe check:\n{json.dumps(options, ensure_ascii=False)}")
+    actions.append({"step": 4, "tool": "write_reply", "args": {}, "result": out.get("status"),
+                    "ms": int((time.monotonic() - t) * 1000)})
+    lead = out.get("lead") if isinstance(out.get("lead"), int) and 1 <= out.get("lead") <= len(results) else 1
+    items = checklist_items(agent4.checklist(results[lead - 1]), out.get("checklist"))
+    reply = Reply(status="needs_info" if results[lead - 1].result == "unknown" else "answered",
+                  message=str(out.get("message", "")), question=str(out.get("question", "")))
+    if str(out.get("verdict", "")).strip().lower() != results[lead - 1].result:  # the words would not match verify
+        return {"reply": FALLBACK[language(message)]["unsure"], "status": "unverified", "sources": [],
+                "dropped_points": 0, "actions": actions}
+    composed = compose(reply, actions, message, results)
+    if composed["status"] in ("answered", "needs_info"):
+        composed["reply"] = "\n\n".join(part for part in (
+            reply.message.strip(),
+            "\n".join([str(out.get("checklist_title", "")).strip(), *(f"{i}. {x}" for i, x in enumerate(items, 1))]).strip()
+            if items else "",
+            str(out.get("others", "")).strip(),
+            reply.question.strip() if reply.status == "needs_info" else "") if part)
+    return {**composed, "actions": actions}
+
+
+def _turns(raw: str) -> list[dict]:
+    try:
+        turns = json.loads(raw or "[]")[-HISTORY_TURNS:]
+        return [t for t in turns if t.get("text")] if isinstance(turns, list) else []
+    except (ValueError, TypeError, AttributeError) as e:
+        raise HTTPException(422, f"history must be a JSON list of {{role, text}}: {e}") from e
 
 
 def _history(raw: str) -> str:
     try:
-        turns = json.loads(raw or "[]")[-HISTORY_TURNS:]
-        return "\n".join(f"{t['role']}: {t['text']}" for t in turns if t.get("text"))
-    except (ValueError, TypeError, KeyError) as e:
+        return "\n".join(f"{t['role']}: {t['text']}" for t in _turns(raw))
+    except KeyError as e:
         raise HTTPException(422, f"history must be a JSON list of {{role, text}}: {e}") from e
 
 
@@ -318,9 +551,20 @@ async def chat(request: Request, message: str = Form(...), history: str = Form("
     from kg.harness.runner import Harness
 
     actions: list[dict] = []  # filled as the assistant calls tools; returned even when the run fails
+    verified: list[VerifyResult] = []  # verify results of this turn, to check the reply against
     harness = Harness("assistant", _model(), SYSTEM, max_steps=12)  # checking user data walks several nodes
+    # verify reads the user's own words of the whole conversation: answers to its questions come in later turns
+    said = "\n".join([*(t["text"] for t in _turns(history) if t.get("role") == "user"), message.strip()])
+    if not attachment:
+        try:
+            fast = await run_in_threadpool(fast_check, request.app.state.engine, message.strip(), said)
+        except Exception:  # noqa: BLE001 - the fast path is an optimisation: on any failure the agent answers
+            fast = None
+        if fast is not None:
+            return fast
     try:
-        reply = await run_in_threadpool(harness.run, user, Reply, _tools(request, attachment), trace=actions)
+        reply = await run_in_threadpool(harness.run, user, Reply, _tools(request, attachment, said, verified),
+                                        trace=actions)
     except RuntimeError as e:  # step cap or no answer
         return {"reply": f"Sorry, I could not finish: {e}", "status": "error", "sources": [], "actions": actions}
-    return {**compose(reply, actions, message), "actions": actions}
+    return {**compose(reply, actions, message, verified), "actions": actions}

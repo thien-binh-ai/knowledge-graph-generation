@@ -46,6 +46,14 @@ def dispatch_once(engine: Engine, handlers: dict[str, list[Handler]], limit: int
     longer applies (already done, state moved on): logged, not retried. Any other error retries the
     whole event with exponential backoff, so every handler must be idempotent (D6).
     """
+    # Events no handler listens to (a record such as JudgeDecided or RelationLinked) are delivered at once, in
+    # bulk and in their own short transaction: a lane used to take each of them in turn, and they were a third
+    # of a build's events. Rows another lane holds are skipped (they are taken next time), so lanes never wait
+    # on each other here: holding this update across a handler's LLM call stalled every lane behind it.
+    with engine.begin() as conn:
+        conn.execute(text(
+            "update outbox set delivered_at = now() where id in (select id from outbox where delivered_at is null "
+            "and not (name = any(:handled)) for update skip locked)"), {"handled": [n for n, h in handlers.items() if h]})
     with engine.begin() as conn:
         rows = conn.execute(
             text(

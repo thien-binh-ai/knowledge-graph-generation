@@ -22,6 +22,10 @@ const summary = (a: ChatAction): string => {
     const best = r?.candidates?.[0]
     return `${r?.state}${best ? ` · best: ${best.name} (${Math.round((best.score ?? 0) * 100)}%)` : ' · no candidates'}`
   }
+  if (a.tool === 'verify') {
+    if (!Array.isArray(r)) return r?.error ?? 'done'
+    return r.map((v: any) => v.error ? `${v.target_id?.slice(0, 8)}: failed` : v.result).join(' · ')
+  }
   if (a.tool === 'upload_document') return r?.error ?? `uploaded ${r?.filename} · ${r?.state}`
   if (a.tool === 'list_documents') return `${Array.isArray(r) ? r.length : 0} document(s)`
   if (a.tool === 'document_status') return r?.error ?? `${r?.state} · drafts ${JSON.stringify(r?.node_drafts ?? {})}`

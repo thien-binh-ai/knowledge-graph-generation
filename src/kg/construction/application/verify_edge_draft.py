@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from kg.construction.domain import edge_checks
+from kg.shared import abbreviations
 from kg.construction.domain.edge_draft import TERMINAL, EdgeDraft
 from kg.construction.domain.edge_review import ReviewTools, review
 from kg.construction.domain.ports import Critic, Generator
@@ -115,6 +116,7 @@ def verify_edge_draft(uow: ConstructionUnitOfWork, graph, intake, critic: Critic
         evidence.update({p["position"]: p for p in critic.evidence(nodes[e.source["node_id"]],
                                                                    nodes[e.target["node_id"]], allowed)})
         evidence[by_id[e.passage_id]["position"]] = by_id[e.passage_id]  # the generator's own passage
+    terms = abbreviations.defined([p["text"] for p in passages])  # the document's own abbreviations
     relations = [{"id": e.id, "source": nodes[e.source["node_id"]]["name"], "type": e.type,
                   "target": nodes[e.target["node_id"]]["name"], "quote": e.quote,
                   "passage": by_id[e.passage_id]["position"]} for e, _ in checked]
@@ -133,7 +135,8 @@ def verify_edge_draft(uow: ConstructionUnitOfWork, graph, intake, critic: Critic
                 fresh.flag(len(fresh.attempts), [reason], **detail)
             else:
                 merged = graph.was_merged(src["id"]) or graph.was_merged(tgt["id"])
-                flags = edge_checks.quote_flags(v, cited, windows[e.id], src, tgt, fresh.type, merged)
+                flags = edge_checks.quote_flags(v, cited, windows[e.id], src, tgt, fresh.type, merged,
+                                                settings.REVIEW_HIGH_RISK, terms)
                 if flags:
                     fresh.flag(len(fresh.attempts), flags, **detail)
                 else:

@@ -98,8 +98,12 @@ def list_nodes(
 
         # Include node drafts that are not yet committed into nodes table
         if include_drafts:
+            # a draft committed into a node (created or merged by the judge) is shown through that node; listing it
+            # again showed a merged draft under its own name as a second, thinner copy of the node
             draft_rows = conn.execute(
-                text("select id, state, data from node_drafts order by id limit :limit"),
+                text("select nd.id, nd.state, nd.data from node_drafts nd "
+                     "where not exists (select 1 from committed_drafts cd where cd.draft_id = nd.id) "
+                     "order by nd.id limit :limit"),
                 {"limit": limit},
             ).all()
 

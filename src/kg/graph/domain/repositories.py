@@ -37,5 +37,8 @@ class GraphUnitOfWork(Protocol):
     nodes: NodeRepository
     relations: RelationRepository
 
+    def reading(self) -> "GraphUnitOfWork":
+        """The same repositories in a transaction that does not take the graph lock: for reads only."""
+
     def __enter__(self) -> "GraphUnitOfWork": ...
     def __exit__(self, *exc) -> bool | None: ...

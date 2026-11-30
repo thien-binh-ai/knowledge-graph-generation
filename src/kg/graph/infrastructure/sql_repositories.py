@@ -20,6 +20,19 @@ def core_name(name: str) -> str:
     return " ".join(re.sub(r"\([^)]*\)", " ", name or "").lower().split())
 
 
+def same_name(a: str, b: str) -> bool:
+    """Two core names name the same thing: equal, or one is the other with words added around it ("level a"
+    and "plan level a"), matched as whole words so "level a" is not in "level ab". A one-word name only matches
+    an equal one: a single word such as a level name occurs inside many other names."""
+    x, y = a.split(), b.split()
+    if not x or not y:
+        return False
+    if x == y:
+        return True
+    short, long = (x, y) if len(x) < len(y) else (y, x)
+    return len(short) >= 2 and any(long[i:i + len(short)] == short for i in range(len(long) - len(short) + 1))
+
+
 def load_node(r) -> KnowledgeNode:
     d = r.data
     return KnowledgeNode(str(r.id), r.state, d["name"], d["type"], d["facts"], d["keywords"], d["invariants"],
@@ -73,15 +86,17 @@ class SqlNodeRepository:
         ), {"q": persist.vector(vector)}).all()
         # The 10 nearest are often the other levels of one scale (they embed alike), which hides the node of the
         # same name from another document; a name match is worth a Judge call at any cosine above the threshold.
+        # The match is by words (same_name), so a name written with more words ("plan level a") is found too.
         core = core_name(name)
         if core:
             seen = {r.id for r in rows}
             rows += [r for r in self._conn.execute(text(
                 f"select {NODE_COLUMNS}, 1 - (embedding <=> cast(:q as vector)) as cosine from nodes "
-                "where state <> 'Merged' and lower(split_part(data ->> 'name', '(', 1)) like :c "
-                "order by embedding <=> cast(:q as vector) limit 10"
-            ), {"q": persist.vector(vector), "c": core.split()[0] + "%"}).all()
-                     if r.id not in seen and core_name(r.data["name"]) == core]
+                "where state <> 'Merged' and (lower(data ->> 'name') like '%' || :c || '%' "
+                "or :c like '%' || btrim(lower(split_part(data ->> 'name', '(', 1))) || '%') "
+                "order by embedding <=> cast(:q as vector) limit 20"
+            ), {"q": persist.vector(vector), "c": core}).all()
+                     if r.id not in seen and same_name(core_name(r.data["name"]), core)]
         return [(load_node(r), r.cosine) for r in rows if r.cosine >= min_cosine]
 
     def with_passages(self, passage_ids):
@@ -137,11 +152,15 @@ class SqlRelationRepository:
 
 
 class SqlGraphUnitOfWork(UnitOfWork):
-    def __init__(self, engine, embedding_model: str = ""):
+    def __init__(self, engine, embedding_model: str = "", lock: bool = True):
         super().__init__(engine)
-        self._model = embedding_model
+        self._model, self._lock = embedding_model, lock
+
+    def reading(self) -> "SqlGraphUnitOfWork":
+        return SqlGraphUnitOfWork(self._engine, self._model, lock=False)
 
     def _bind(self, conn: Connection) -> None:
-        conn.execute(text("select pg_advisory_xact_lock(:k)"), {"k": GRAPH_LOCK})  # D5
+        if self._lock:
+            conn.execute(text("select pg_advisory_xact_lock(:k)"), {"k": GRAPH_LOCK})  # D5
         self.nodes = SqlNodeRepository(conn, self._model)
         self.relations = SqlRelationRepository(conn)

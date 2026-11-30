@@ -164,3 +164,4 @@ def test_endpoints_merged_rewrites_ends():
 def test_retired_relation_rejects(command):
     with pytest.raises(Rejected):
         command(rel("Retired"))
+

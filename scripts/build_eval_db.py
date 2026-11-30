@@ -70,8 +70,12 @@ def run_until_idle(engine, table, lanes: int) -> None:
     from kg.shared import outbox
 
     def pending() -> int:
+        """Graph work still to do. The prompt revision a settled batch proposes (PromptRevisionProposed and its
+        regression) re-drafts a sample to test the prompt, and changes no node or relation: not build time."""
         with engine.connect() as c:
-            return c.execute(text("select count(*) from outbox where delivered_at is null")).scalar()
+            return c.execute(text(
+                "select count(*) from outbox where delivered_at is null and name <> 'PromptRevisionProposed'"
+            )).scalar() + c.execute(text("select count(*) from documents where state <> 'Built'")).scalar()
 
     stop = threading.Event()
 
@@ -98,15 +102,15 @@ def main() -> None:
     from kg.worker import handlers, real_agents
 
     count_usage()
-    engine = create_engine(settings.DATABASE_URL)
+    lanes = settings.WORKER_CONCURRENCY
+    engine = create_engine(settings.DATABASE_URL, pool_size=3 * lanes, max_overflow=lanes, pool_pre_ping=True)
     table = handlers(engine, real_agents())
+    started = time.monotonic()  # all files at once, as when a user uploads them together
     for pdf in pdfs:
-        started = time.monotonic()
-        before = dict(USAGE)
         upload_document(SqlIntakeUnitOfWork(engine), pdf.name, pdf.read_bytes())
-        run_until_idle(engine, table, settings.WORKER_CONCURRENCY)
-        usage = {k: v - before.get(k, 0) for k, v in USAGE.items() if v - before.get(k, 0)}
-        print(json.dumps({"file": pdf.name, "build_seconds": round(time.monotonic() - started), "usage": usage}))
+    run_until_idle(engine, table, lanes)
+    print(json.dumps({"files": [p.name for p in pdfs], "build_seconds": round(time.monotonic() - started),
+                      "usage": dict(USAGE)}))
     with engine.connect() as c:
         parked = c.execute(text("select name, last_error from outbox where attempts >= :n"),
                            {"n": settings.OUTBOX_MAX_ATTEMPTS}).all()

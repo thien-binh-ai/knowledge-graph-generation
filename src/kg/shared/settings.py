@@ -38,6 +38,7 @@ BERT_MIN_R = _f("KG_BERT_MIN_R", 0.90)  # A2
 SPAN_MAX_SENTENCES = 3  # A3
 SPAN_MIN_COSINE = _f("KG_SPAN_MIN_COSINE", 0.5)  # A3: best window below this → "unsupported"
 MERGE_MIN_COSINE = _f("KG_MERGE_MIN_COSINE", 0.85)  # A4
+JUDGE_PARALLEL = int(_f("KG_JUDGE_PARALLEL", 8))  # merge-judge calls in flight per commit, one per candidate node
 REGRESSION_SAMPLE = int(_f("KG_REGRESSION_SAMPLE", 20))  # A5
 REGRESSION_MAX_DROP = _f("KG_REGRESSION_MAX_DROP", 5.0)  # A5, in percentage points
 MAP_K = int(_f("KG_MAP_K", 5))  # A6
@@ -62,6 +63,9 @@ CRITIC_EFFORT = os.environ.get("KG_CRITIC_EFFORT", "low")
 PAGE_PASSAGES = int(_f("KG_PAGE_PASSAGES", 15))  # passages per "page": passages carry no PDF page number
 REVIEW_ROUNDS = int(_f("KG_REVIEW_ROUNDS", 3))  # critic turns in a relation review before it needs a person
 REVIEW_TOOL_CALLS = int(_f("KG_REVIEW_TOOL_CALLS", 6))  # tool calls per review turn
+# Review a high-risk relation (table row, level type, merged node) the critic accepted with high confidence on
+# a quote that passes every evidence check. Off: in the builds measured such reviews accepted 171 of 174, dropped 0.
+REVIEW_HIGH_RISK = os.environ.get("KG_REVIEW_HIGH_RISK", "false").lower() in ("true", "1", "yes")
 # OCR of scanned PDF pages only (pages with no text layer); text pages are read as they are
 OCR_CLAUDE_MODEL = os.environ.get("KG_OCR_CLAUDE_MODEL", "claude-sonnet-5-5")
 SCAN_MIN_CHARS = int(_f("KG_SCAN_MIN_CHARS", 20))  # a page with fewer text-layer characters is a scan
@@ -71,7 +75,7 @@ LLM_MODEL = os.environ.get("KG_LLM_MODEL", "qwen2.5:14b-instruct")
 LLM_API_KEY = os.environ.get("KG_LLM_API_KEY", "")
 
 OUTBOX_MAX_ATTEMPTS = int(_f("KG_OUTBOX_MAX_ATTEMPTS", 10))  # A15/D6: then the event is parked and logged
-WORKER_CONCURRENCY = int(_f("KG_WORKER_CONCURRENCY", 8))  # outbox events delivered in parallel (LLM calls overlap)
+WORKER_CONCURRENCY = int(_f("KG_WORKER_CONCURRENCY", 16))  # outbox events delivered in parallel (LLM calls overlap)
 MAPPING_CONCURRENCY = int(_f("KG_MAPPING_CONCURRENCY", 2))  # questions answered in parallel by the fast lane
 
 # Agents that run as Deep Agents harnesses (tool calls) instead of one JSON call: generator,critic,judge,mapper

@@ -201,3 +201,12 @@ def test_parallel_tool_calls_get_distinct_steps_in_the_trace():
     h.run("hi", Out, [lookup], trace=trace)
     assert sorted(t["step"] for t in trace) == [1, 2]
     assert {t["args"]["q"] for t in trace} == {"a", "b"} and all(t["result"] == "found" for t in trace)
+
+
+def test_every_skill_frontmatter_parses_as_yaml():  # a bad one is skipped by the harness without an error
+    import yaml
+    from pathlib import Path
+
+    for f in Path(SKILLS_ROOT).rglob("SKILL.md"):
+        meta = yaml.safe_load(f.read_text().split("---")[1])
+        assert isinstance(meta, dict) and meta.get("name") and meta.get("description"), f

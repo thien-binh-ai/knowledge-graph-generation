@@ -104,11 +104,12 @@ def _new_quote(quote: str, passage: int | None, tools: ReviewTools, critic_read:
 
 
 def _quoted(quote: str, passage: int | None, tools: ReviewTools) -> bool:
-    """The quote is in the cited passage. A quote joined with "..." (a heading and a row of the same table) holds
-    when every part is in a passage read in this review, and one part is in the cited passage."""
+    """The quote is in the cited passage. A quote that joins pieces of several passages (a table heading and one
+    of its rows), with "...", "…" or " / " between them, holds when every piece is in a passage read in this
+    review and one piece is in the cited passage. "|" is not a separator: it is part of a table row's text."""
     if passage is None or passage not in tools.read:
         return False
-    parts = [p.strip() for p in re.split(r"\.\.\.|…", quote) if p.strip()]
+    parts = [p.strip() for p in re.split(r"\.\.\.|…|\s/\s", quote) if p.strip()]
     if len(parts) <= 1:
         return contains(tools.read[passage], quote)
     return (any(contains(tools.read[passage], p) for p in parts)

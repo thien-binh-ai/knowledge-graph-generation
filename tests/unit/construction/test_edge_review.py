@@ -186,3 +186,11 @@ def test_a_joined_quote_with_an_invented_part_is_not_accepted():
     from kg.construction.domain.edge_review import _quoted
     assert _quoted("Plan levels: ... Level 1 | Score: top", 2, t)
     assert not _quoted("Plan levels: ... Level 9 | Score: none", 2, t)
+
+
+def test_a_quote_joined_with_a_slash_is_read_as_pieces_too():
+    t = ReviewTools(TABLE, (0, 2), 5, lambda q, k: TABLE, Graph(), 6)
+    t.call("read_passages", {"passage": 0, "before": 0, "after": 2})
+    from kg.construction.domain.edge_review import _quoted
+    assert _quoted("Plan levels: / Level 1 | Score: top", 2, t)  # a table row's own "|" is kept
+    assert not _quoted("Plan levels: / Level 9 | Score: none", 2, t)

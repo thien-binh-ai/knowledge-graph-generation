@@ -17,6 +17,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from langchain.agents.structured_output import ToolStrategy
 from deepagents import FilesystemMiddleware, GeneralPurposeSubagentProfile, HarnessProfile, create_deep_agent
 from deepagents import register_harness_profile
 from deepagents.backends.utils import create_file_data
@@ -99,7 +100,9 @@ class Harness:
         folders, run_id = ("/shared/", f"/{self.name}/"), uuid.uuid4().hex[:8]
         agent = create_deep_agent(
             self.model, list(tools), system_prompt=system if system is not None else self.system,
-            response_format=result, skills=list(folders),
+            # ToolStrategy: a result that fails validation goes back to the agent as a tool error to correct.
+            # With the provider's native structured output (the default for Claude) it raised instead.
+            response_format=ToolStrategy(result), skills=list(folders),
             middleware=[FilesystemMiddleware(tools=["ls", "read_file"]),  # read-only: no write, edit or execute
                         _ToolCallLog(self.name, run_id, trace)],
         )

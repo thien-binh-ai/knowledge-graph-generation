@@ -25,7 +25,9 @@ class Generator(Protocol):  # Agent 1
 
 
 class Critic(Protocol):  # Agent 2
-    def verify_node(self, candidate: dict, document_id: str, version: int) -> Verification: ...
+    def verify_node(self, candidate: dict, document_id: str, version: int, scope: list[str] | None = None
+                    ) -> Verification:
+        """scope: the passages the draft was generated from; text repeated elsewhere is matched there first."""
 
     def evidence(self, source: dict, target: dict, passages: list[dict]) -> list[dict]:
         """The passages of `passages` the round-1 call shows for this relation."""

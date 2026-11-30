@@ -22,10 +22,18 @@ class HarnessSameNodeJudge(LlmSameNodeJudge):
         super().__init__(llm)
         self._harness = harness
 
-    def _verdicts(self, candidate, nodes: list[KnowledgeNode]):
+    def matches(self, candidate, nodes: list[KnowledgeNode], terms=None) -> list[bool]:
+        """One harness run for all candidates: the agent opens the nodes it needs itself, so it is not swayed the
+        way a single prompt listing them all is (see LlmSameNodeJudge.matches)."""
+        verdicts, _ = self._verdicts(candidate, nodes, terms)
+        if not isinstance(verdicts, list) or len(verdicts) != len(nodes):
+            raise ValueError(f"judge returned {verdicts!r} for {len(nodes)} entries")  # retried by the outbox
+        return [bool(v) for v in verdicts]
+
+    def _verdicts(self, candidate, nodes: list[KnowledgeNode], terms=None):
         by_ref = {**{f"B{i + 1}": _full(n) for i, n in enumerate(nodes)}, **{n.id: _full(n) for n in nodes}}
-        return self._harness.run(self._user(candidate, nodes), Matches,
-                                 node_tools(get=lambda ref: by_ref.get(ref.upper() if ref[:1] in "bB" else ref))).same
+        return self._harness.run(self._user(candidate, nodes, terms), Matches,
+                                 node_tools(get=lambda ref: by_ref.get(ref.upper() if ref[:1] in "bB" else ref))).same, []
 
 
 def build(llm) -> HarnessSameNodeJudge:

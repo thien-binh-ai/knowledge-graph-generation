@@ -11,7 +11,7 @@ def verify_node_draft(uow: ConstructionUnitOfWork, critic: Critic, draft_id: str
     if draft is None:
         raise NotFound("draft not found")
     draft.check_verifiable(attempt)
-    verification = critic.verify_node(draft.candidate, draft.document_id, draft.version_number)
+    verification = critic.verify_node(draft.candidate, draft.document_id, draft.version_number, draft.scope)
     with uow:
         draft = uow.node_drafts.get(draft_id)
         draft.record_verification(attempt, verification)

@@ -81,8 +81,11 @@ def test_model_outage_does_not_consume_the_attempt_and_redelivery_is_idempotent(
 
 def test_contradiction_veto_through_the_critic(db):  # case 48 with the real Critic
     p = Pipeline(db, llm=fake_llm(contradiction="draft says >= 5 s, passage says <= 5 s"))
-    p.generator.nodes = [node("Login timeout", "The login timeout is at most 5 s.")]
-    p.generator.revisions = [node("Login timeout", "The login timeout is at most 5 s.")] * 2
+    # the draft states a rule of its own (an invariant): the veto checks it against the passage. A draft of
+    # verbatim facts alone skips the veto (tests/unit/construction/test_veto_skip.py).
+    drafted = node("Login timeout", "The login timeout is at most 5 s.", invariants=["timeout >= 5 s"])
+    p.generator.nodes = [drafted]
+    p.generator.revisions = [drafted] * 2
     p.upload(b"The login timeout is at most 5 s.")
     p.run()
     attempts = p.one("select data -> 'attempts' from node_drafts")

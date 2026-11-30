@@ -32,6 +32,9 @@ _VERDICT = (
 )
 
 
+WINDOW_CACHE_MAX = 50_000  # window vectors kept by one critic
+
+
 def _vocabulary() -> str:
     return next((t.split("---", 2)[-1] for p, t in skill_texts().items() if p.endswith("/edge-vocabulary/SKILL.md")), "")
 
@@ -68,8 +71,10 @@ class Critic:
     def __init__(self, intake, embedder: Embedder, scorer: BertScorer, llm: LlmGateway, edge_llm: LlmGateway = None):
         self._intake, self._embedder, self._scorer, self._llm = intake, embedder, scorer, llm
         self._edge_llm = edge_llm or llm  # relation checks (KG_CRITIC_CLAUDE_MODEL)
+        self._window_vectors: dict[str, list[float]] = {}  # window text → vector (_embed_windows)
 
-    def _span(self, claim: str, document_id: str, version: int, locate: str | None = None) -> Span | None:
+    def _span(self, claim: str, document_id: str, version: int, locate: str | None = None,
+              scope: set[str] | None = None) -> Span | None:
         """Best window of 1–3 consecutive sentences around the nearest passages (A3).
 
         Several hits, not just the nearest: a document can repeat near-identical text (two tables with the
@@ -98,12 +103,27 @@ class Critic:
         # word (one item's abbreviation for another's) embed almost the same, and picking the wrong one
         # made the veto report a contradiction the draft does not have. Shortest such window first.
         verbatim = [s for s in spans if _norm(claim) in _norm(s.text)]
+        # The same text can stand in several passages (two tables with identical rows): the one inside the
+        # passages the draft was generated from is its source, and the window must hold it, not a twin elsewhere.
+        own = [s for s in verbatim if scope and set(s.passage_ids) <= scope]
+        verbatim = own or verbatim
         if verbatim:
             return min(verbatim, key=lambda s: len(s.text))
-        vectors = self._embedder.embed([s.text for s in spans])
+        vectors = self._embed_windows([s.text for s in spans])
         return max(zip(spans, vectors), key=lambda sv: cosine(query, sv[1]))[0]
 
-    def verify_node(self, candidate, document_id, version):
+    def _embed_windows(self, texts: list[str]) -> list[list[float]]:
+        """Window vectors by text. Nearby facts share windows, so a node check re-embedded ~3/4 of its windows;
+        the same text always gives the same vector, so caching changes no result."""
+        missing = [t for t in dict.fromkeys(texts) if t not in self._window_vectors]
+        if missing:
+            if len(self._window_vectors) + len(missing) > WINDOW_CACHE_MAX:
+                self._window_vectors.clear()  # shortcut: drop all when full, an LRU if documents outgrow it
+            self._window_vectors.update(zip(missing, self._embedder.embed(missing)))
+        found = dict(self._window_vectors)  # a copy: another worker thread may clear the cache meanwhile
+        return [found[t] if t in found else self._embedder.embed([t])[0] for t in texts]
+
+    def verify_node(self, candidate, document_id, version, scope: list[str] | None = None):
         """Each fact is checked against its own best window: a node's facts often come from passages far apart
         (a table row, a rate, a share), and no single 1–3 sentence window holds them all, so one window for all
         facts rejected complete drafts and rewarded dropping facts. P is the weakest fact's, so any fact the
@@ -115,7 +135,8 @@ class Critic:
         name = str(candidate.get("name", ""))
         for fact in facts:
             # a short fact (a table row) alone matches unrelated lines; the node's name locates its passage
-            span = self._span(fact, document_id, version, locate=f"{name}: {fact}" if name else None)
+            span = self._span(fact, document_id, version, locate=f"{name}: {fact}" if name else None,
+                              scope=set(scope or ()))
             if span is None:
                 return Verification(None)  # a fact with no passage at all
             spans.append(span)
@@ -135,7 +156,12 @@ class Critic:
         if loose:
             loose_windows = list(dict.fromkeys(s for _, s in loose))
             _, r = self._scorer.score(" ".join(f for f, _ in loose), " ".join(s.text for s in loose_windows))
-        return Verification(span, min(precisions), r, self._contradiction(candidate, span, document_id, version))
+        # The veto looks for a number, unit, comparison, negation or condition that differs from the passage.
+        # Facts copied word for word cannot differ, so it runs only when a fact is paraphrased or the draft adds
+        # invariants of its own (the model's restatement of a rule, where it did catch differences).
+        needs_veto = not all(verbatim) or any(str(i).strip() for i in candidate.get("invariants") or [])
+        veto = self._contradiction(candidate, span, document_id, version) if needs_veto else None
+        return Verification(span, min(precisions), r, veto)
 
     def _contradiction(self, candidate: dict, span: Span, document_id: str, version: int) -> str | None:
         """The LLM veto (A2): the contradiction detail, or None."""

@@ -3,10 +3,11 @@
 import threading
 
 import pytest
+from sqlalchemy import text
 
 from kg.graph.application.commit_node import commit_node, reconcile_relations
 from kg.graph.application.link_relation import link_relation
-from kg.graph.infrastructure.sql_repositories import SqlGraphUnitOfWork
+from kg.graph.infrastructure.sql_repositories import GRAPH_LOCK, SqlGraphUnitOfWork
 from kg.semantic.fakes import FakeEmbedder
 from kg.shared.errors import Rejected
 from kg.shared.ids import new_id
@@ -151,3 +152,74 @@ def test_one_judge_call_per_commit_even_with_several_candidates(db):
     judge = FakeJudge(False)
     commit(db, accepted("User session", SESSION), judge)
     assert len(judge.calls) == 2 and judge.batches == 1
+
+
+def test_the_judge_runs_without_holding_the_graph_lock(db):  # commits judge in parallel
+    commit(db, accepted("User session", SESSION), FakeJudge(False))
+    held = []
+
+    class LockProbe(FakeJudge):
+        def matches(self, candidate, nodes):
+            with db.connect() as conn:  # the graph lock is free if another transaction can take it now
+                held.append(not conn.execute(text("select pg_try_advisory_xact_lock(:k)"), {"k": GRAPH_LOCK}).scalar())
+            return super().matches(candidate, nodes)
+
+    commit(db, accepted("User session", SESSION), LockProbe(True))
+    assert held and not any(held)
+
+
+def test_a_node_committed_while_the_judge_thinks_is_judged_under_the_lock(db):  # no stale decision
+    first = commit(db, accepted("User session", SESSION), FakeJudge(False))
+    asked = []
+
+    class SlowJudge(FakeJudge):
+        def matches(self, candidate, nodes):
+            asked.append(sorted(n.id for n in nodes))
+            if len(asked) == 1:  # meanwhile another draft of the same concept is committed, by another lane
+                other = threading.Thread(target=commit, args=(db, accepted("User session", SESSION + " Expires."),
+                                                              FakeJudge(False)))
+                other.start()
+                other.join(timeout=10)
+                assert not other.is_alive(), "the other commit waited: the judge held the graph lock"
+            return super().matches(candidate, nodes)
+
+    commit(db, accepted("User session", SESSION), SlowJudge(False))
+    assert len(asked) == 2 and first in asked[0] and len(asked[1]) == 1 and first not in asked[1]
+
+
+def test_no_judge_call_is_made_while_the_graph_lock_is_held(db):  # a slow LLM call must not stall every commit
+    commit(db, accepted("User session", SESSION), FakeJudge(False))
+    held = []
+
+    class Racing(FakeJudge):
+        """Each call commits another draft of the same concept first, so the graph changes under every judge."""
+        def matches(self, candidate, nodes):
+            with db.connect() as conn:
+                held.append(not conn.execute(text("select pg_try_advisory_xact_lock(:k)"), {"k": GRAPH_LOCK}).scalar())
+            if len(held) <= 2:
+                t = threading.Thread(target=commit, args=(db, accepted("User session", SESSION + f" v{len(held)}."),
+                                                          FakeJudge(False)))
+                t.start()
+                t.join(timeout=10)
+                assert not t.is_alive()
+            return super().matches(candidate, nodes)
+
+    commit(db, accepted("User session", SESSION), Racing(False))
+    assert len(held) >= 3 and not any(held)  # judged again after each change, never under the lock
+
+
+def test_the_judge_reads_the_documents_own_abbreviations(db):
+    fact = "Level 3 amounts under the GP are set on the advice of the GBC."
+    commit(db, accepted("Grant level 3 (GP)", fact), FakeJudge(False))
+    given = []
+
+    class Recording(FakeJudge):
+        def matches(self, candidate, nodes, terms=None):
+            given.append(terms)
+            return super().matches(candidate, nodes)
+
+    glossary = [{"id": "g1", "position": 0, "text": "List of abbreviations GP Grant Plan GBC Grant Board Council QA Quality Area"}]
+    event = accepted("Grant level 3 (GP)", fact)
+    commit_node(SqlGraphUnitOfWork(db, "fake-bow"), FakeEmbedder(), Recording(True), event,
+                document_text=lambda doc, version: glossary)
+    assert given == [{"GP": "Grant Plan", "GBC": "Grant Board Council"}]  # only the ones that occur, not QA

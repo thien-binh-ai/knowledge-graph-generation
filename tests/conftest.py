@@ -41,3 +41,24 @@ def db(engine):
     yield engine
     with engine.begin() as conn:
         conn.execute(text(_RESET))
+
+
+@pytest.fixture(autouse=True)
+def _default_test_env(monkeypatch):
+    from kg.shared import settings
+    monkeypatch.setattr(settings, "AUTO_APPROVE", False)
+
+
+@pytest.fixture(autouse=True)
+def _no_live_fast_path(monkeypatch):
+    """The chat fast path calls the model before the assistant agent; a test that does not script it gets a model
+    that says "not a user-data turn", so the scripted agent answers and no test reaches the network."""
+    class Off:
+        def complete_json(self, system, user):
+            return {"goal": "", "user_data": False, "targets": []}
+
+    try:
+        from kg.api import chat
+    except ImportError:
+        return
+    monkeypatch.setattr(chat, "_fast_llm", lambda: Off())

@@ -39,9 +39,18 @@ def names(node: dict) -> list[str]:
     return [n for n in (normalize(x) for x in out) if len(n) >= 2]
 
 
-def mentions(passage: str, node: dict) -> bool:
+def mentions(passage: str, node: dict, terms: dict[str, str] | None = None) -> bool:
+    """The passage names the node: by its name, alias or qualifier, or by an abbreviation the document itself
+    defines for one of those names (terms: {abbr: expansion}, read from the document's own passages)."""
     text = normalize(passage)
-    return any(n in text for n in names(node))
+    known = names(node)
+    if any(n in text for n in known):
+        return True
+    words = set(re.findall(r"\S+", str(node.get("name", ""))))
+    # an abbreviation the document defines names the node when its expansion is one of the node's names, or when
+    # the abbreviation is a word of the node's own name ("Học bổng HBHT" is named by "HBHT")
+    return any(re.search(r"(?<![\w.\-])" + re.escape(normalize(abbr)) + r"(?![\w\-])", text)
+               for abbr, full in (terms or {}).items() if normalize(full) in known or abbr in words)
 
 
 def structural_problem(type: str, source: dict, target: dict, quote: str, passage: dict | None,
@@ -71,8 +80,12 @@ def structural_problem(type: str, source: dict, target: dict, quote: str, passag
 
 
 def quote_flags(verdict: dict, passage: dict | None, window: tuple[int, int], source: dict, target: dict,
-                type: str, merged: bool) -> list[str]:
-    """Why a critic's accept still needs a review (phase 4); empty when it can be committed."""
+                type: str, merged: bool, review_high_risk: bool = True, terms: dict[str, str] | None = None
+                ) -> list[str]:
+    """Why a critic's accept still needs a review (phase 4); empty when it can be committed.
+
+    review_high_risk=False: the high-risk group (table row, level types, merged node) is reviewed only when the
+    critic was not sure (confidence below high). Its evidence checks above still apply in full."""
     if passage is None:
         return ["the critic cited no passage"]
     flags = []
@@ -80,11 +93,12 @@ def quote_flags(verdict: dict, passage: dict | None, window: tuple[int, int], so
         flags.append(f"the critic's quote is not in passage [{passage['position']}]")
     if not window[0] <= passage["position"] <= window[1]:
         flags.append(f"passage [{passage['position']}] is outside the provenance window {list(window)}")
-    if not (mentions(passage["text"], source) and mentions(passage["text"], target)):
+    if not (mentions(passage["text"], source, terms) and mentions(passage["text"], target, terms)):
         flags.append(f"passage [{passage['position']}] does not name both nodes")
     if verdict.get("confidence") == "low":
         flags.append("the critic's confidence is low")
-    if TABLE_ROW in passage["text"] or type in HIGH_RISK_TYPES or merged:
+    risky = TABLE_ROW in passage["text"] or type in HIGH_RISK_TYPES or merged
+    if risky and (review_high_risk or verdict.get("confidence") != "high"):
         flags.append("high-risk relation: " + ", ".join(
             w for w, on in (("table row", TABLE_ROW in passage["text"]), (type, type in HIGH_RISK_TYPES),
                             ("merged node", merged)) if on))

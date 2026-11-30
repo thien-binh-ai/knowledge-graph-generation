@@ -143,3 +143,104 @@ def test_chat_upload_needs_an_attachment_and_uploads_once(db, monkeypatch):
     assert "error" in r.json()["actions"][0]["result"]
     assert c.post("/chat", data={"message": "  "}).status_code == 422
     assert c.post("/chat", data={"message": "x", "history": "not json"}).status_code == 422
+
+
+def test_a_draft_merged_into_a_node_is_not_listed_again(db):  # GET /graph/nodes
+    c, p = client(db), Pipeline(db)  # the judge says "same": the second draft merges into the first node
+    p.generator.nodes = [{"key": "a", "name": "Plan A", "type": "level", "facts": ["Plan A costs 10."],
+                          "keywords": [], "invariants": ["price = 10"]},
+                         {"key": "b", "name": "Plan A (top tier)", "type": "level", "facts": ["Plan A costs 10."],
+                          "keywords": [], "invariants": []}]
+    upload(c, b"Plan A costs 10.")
+    p.run()
+    nodes = c.get("/graph/nodes").json()["nodes"]
+    assert p.one("select count(*) from nodes where state = 'Active'") == 1
+    assert [n["is_draft"] for n in nodes] == [False]  # one node, no second copy from the merged draft
+
+
+class ScriptedLlm:
+    """The fast path's model: a reply per system prompt, in order; records each call."""
+
+    def __init__(self, **by_prompt):
+        self.by_prompt, self.calls = {k: list(v) for k, v in by_prompt.items()}, []
+
+    def complete_json(self, system, user):
+        from kg.api import chat, verify
+
+        name = {chat.GOAL: "goal", chat.PICK: "pick", verify.SYSTEM: "verify", chat.REPLY: "reply"}[system]
+        self.calls.append(name)
+        return self.by_prompt[name].pop(0)
+
+
+def _fast_setup(db, monkeypatch, llm):
+    import threading
+    import time
+
+    from kg.api import chat
+
+    c, p = client(db), Pipeline(db, judge=FakeJudge(False))
+    upload(c, LOGIN.encode())
+    p.run()
+    monkeypatch.setattr(chat, "_fast_llm", lambda: llm)
+    done = threading.Event()
+
+    def worker_loop():  # stands in for the worker: answers the MappingRequested the fast path writes
+        while not done.is_set():
+            p.run()
+            time.sleep(0.05)
+
+    worker = threading.Thread(target=worker_loop)
+    worker.start()
+    return c, p, done, worker
+
+
+def test_chat_fast_path_verifies_the_users_data(db, monkeypatch):  # POST /chat, a user-data turn
+    llm = ScriptedLlm(goal=[{"goal": "login limit"}], pick=[], verify=[], reply=[])
+    c, p, done, worker = _fast_setup(db, monkeypatch, llm)
+    try:
+        node = p.one("select id::text from nodes where state = 'Active' limit 1")
+        llm.by_prompt["pick"] = [{"user_data": True, "targets": ["n1"]}]  # short ids; the only candidate
+        llm.by_prompt["verify"] = [{"r": "t", "tree": {"op": "and", "r": "t", "children": [
+            {"c": 1, "var": "login time", "v": "3 s", "r": "t"}]}}]
+        llm.by_prompt["reply"] = [{"verdict": "true", "message": "Yes, 3 s is within the limit."}]
+        body = c.post("/chat", data={"message": "My login took 3 s. Is that within the limit?"}).json()
+    finally:
+        done.set()
+        worker.join()
+    assert llm.calls == ["goal", "pick", "verify", "reply"]
+    assert [a["tool"] for a in body["actions"]] == ["ask_graph", "pick_targets", "verify", "write_reply"]
+    verified = body["actions"][2]["result"][0]
+    assert verified["result"] == "true" and verified["tree"]["children"][0]["user_value"] == "3 s"
+    assert body["status"] == "answered" and body["reply"] == "Yes, 3 s is within the limit."
+
+
+def test_chat_fast_path_reply_that_contradicts_verify_is_not_shown(db, monkeypatch):
+    llm = ScriptedLlm(goal=[{"goal": "login limit"}], pick=[], verify=[], reply=[])
+    c, p, done, worker = _fast_setup(db, monkeypatch, llm)
+    try:
+        node = p.one("select id::text from nodes where state = 'Active' limit 1")
+        llm.by_prompt["pick"] = [{"user_data": True, "targets": ["n1"]}]  # short ids; the only candidate
+        llm.by_prompt["verify"] = [{"r": "u", "tree": {"op": "and", "r": "u", "children": [
+            {"c": 1, "var": "login time", "v": "", "r": "u"}]}}]
+        llm.by_prompt["reply"] = [{"verdict": "true", "message": "Yes, you are within it."}]  # verify said unknown
+        body = c.post("/chat", data={"message": "Am I within the login limit?"}).json()
+    finally:
+        done.set()
+        worker.join()
+    assert body["status"] == "unverified" and "Yes" not in body["reply"]
+
+
+def test_chat_plain_question_skips_the_fast_path(db, monkeypatch):  # no user data: the assistant agent answers
+    from kg.api import chat
+    from tests.fakes import ScriptedChatModel
+
+    llm = ScriptedLlm(goal=[{"goal": ""}], pick=[{"user_data": False, "targets": []}], verify=[], reply=[])
+    c, p, done, worker = _fast_setup(db, monkeypatch, llm)
+    model = ScriptedChatModel([("Reply", {"status": "answered", "message": "Under 5 seconds."})])
+    monkeypatch.setattr(chat, "_model", lambda: model)
+    try:
+        body = c.post("/chat", data={"message": "What is the login timeout?"}).json()
+    finally:
+        done.set()
+        worker.join()
+    assert "verify" not in llm.calls and body["reply"] == "Under 5 seconds."

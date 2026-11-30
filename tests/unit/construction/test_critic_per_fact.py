@@ -95,3 +95,13 @@ def test_edge_window_holds_a_fact_of_each_end():
     passages = [{"id": f"p{i}", "position": i, "text": t} for i, t in enumerate(texts)]
     shown = critic(texts).evidence(a, x, passages)
     assert [p["id"] for p in shown] == ["p1", "p2", "p3", "p4"]  # around the table row holding both ends
+
+
+def test_a_row_repeated_in_two_tables_is_matched_in_the_drafts_own_table():
+    row = "Top | Score: 90 to 100 | Letter: A"
+    texts = ["Items are rated as follows:", row, "Filler one.", "Filler two.", "Terms are ranked by average:", row]
+    c = critic(texts)
+    first = c.verify_node({"name": "Top", "facts": [row]}, "d", 1)
+    own = c.verify_node({"name": "Top", "facts": [row]}, "d", 1, scope=["p4", "p5"])
+    assert own.span.passage_ids == ("p5",)  # the row of the table the draft came from
+    assert first.span.passage_ids in (("p1",), ("p5",))  # without a scope either twin may be taken

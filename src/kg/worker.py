@@ -49,6 +49,9 @@ class Agents:
 
 def handlers(engine: Engine, a: Agents) -> dict[str, list]:
     intake, graph = IntakeQueries(engine), GraphQueries(engine)
+
+    def document_text(document_id: str, version: int) -> list[dict]:  # the judge reads the document's own words
+        return intake.passages(document_id, version)
     iu = lambda: SqlIntakeUnitOfWork(engine)  # noqa: E731
     cu = lambda: SqlConstructionUnitOfWork(engine)  # noqa: E731
     gu = lambda: SqlGraphUnitOfWork(engine, a.embedder.model_name)  # noqa: E731
@@ -61,7 +64,7 @@ def handlers(engine: Engine, a: Agents) -> dict[str, list]:
     def generate(e): generate_drafts(cu(), intake, graph, a.embedder, a.generator, e["batch_id"])
     def verify(e): verify_node_draft(cu(), a.critic, e["draft_id"], e["attempt"])  # P4
     def revise(e): revise_node_draft(cu(), intake, a.generator, e["draft_id"])  # P5
-    def commit(e): commit_node(gu(), a.embedder, a.judge, e)  # P6
+    def commit(e): commit_node(gu(), a.embedder, a.judge, e, document_text)  # P6
     def settle(e): settle_batch(cu(), e["batch_id"])  # P11
     def committed(e): e.get("draft_id") and endpoints_committed(cu(), e["draft_id"], e["node_id"])  # P7
     def discarded(e): endpoint_discarded(cu(), e["draft_id"])  # P7
@@ -191,7 +194,10 @@ def main() -> None:
     for noisy in ("httpx", "httpx2", "httpcore", "anthropic", "openai", "huggingface_hub", "sentence_transformers",
                   "urllib3", "filelock"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
-    engine = create_engine(settings.DATABASE_URL)
+    # each lane holds its dispatch transaction while its handler opens up to two more (a read, then a write);
+    # the default pool (5 + 10) ran out with 8 lanes and failed events with pool timeouts
+    lanes = settings.WORKER_CONCURRENCY + settings.MAPPING_CONCURRENCY
+    engine = create_engine(settings.DATABASE_URL, pool_size=3 * lanes, max_overflow=lanes, pool_pre_ping=True)
     agents = real_agents()
     table = handlers(engine, agents)
     threading.Thread(target=_warm_up, args=(GraphQueries(engine), agents.embedder), daemon=True).start()

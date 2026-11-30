@@ -98,3 +98,38 @@ def test_passage_naming_only_one_end_is_flagged():
     p = {"position": 4, "text": "Plan A covers it."}
     flags = quote_flags({**V, "quote": "Plan A covers it"}, p, (0, 10), A, B, "covers", False)
     assert flags == ["passage [4] does not name both nodes"]
+
+
+def test_high_risk_alone_is_not_reviewed_when_the_critic_is_sure():
+    row = {"position": 4, "text": "Plan A | Region: Region B | Plan A covers Region B"}
+    assert quote_flags(V, row, (0, 10), A, B, "has-level", True, review_high_risk=False) == []
+    unsure = quote_flags({**V, "confidence": "medium"}, row, (0, 10), A, B, "has-level", True, review_high_risk=False)
+    assert unsure and unsure[0].startswith("high-risk relation")
+
+
+def test_evidence_doubts_are_reviewed_even_when_high_risk_review_is_off():
+    flags = quote_flags({**V, "quote": "invented"}, P, (0, 10), A, B, "has-level", True, review_high_risk=False)
+    assert any("quote is not in" in f for f in flags)
+
+
+def test_a_node_named_by_the_documents_own_abbreviation_is_mentioned():
+    office = {"name": "Quality Office", "aliases": []}
+    terms = {"P.QO": "Quality Office", "XYZ": "Something Else"}
+    assert mentions("The P.QO checks every report.", office, terms)
+    assert not mentions("The P.QO checks every report.", office)  # without the document's definitions
+    assert not mentions("The XYZ checks every report.", office, terms)  # an abbreviation of another name
+    assert not mentions("The P.QOX checks it.", office, terms)  # a whole token only
+
+
+def test_the_abbreviation_clears_the_does_not_name_both_flag():
+    office = {"name": "Quality Office", "aliases": []}
+    row = {"position": 4, "text": "The P.QO approves Plan A."}
+    verdict = {"verdict": "accept", "quote": "The P.QO approves Plan A", "passage": 4, "confidence": "high"}
+    assert any("does not name both" in f for f in quote_flags(verdict, row, (0, 10), office, A, "approves", False))
+    assert quote_flags(verdict, row, (0, 10), office, A, "approves", False, terms={"P.QO": "Quality Office"}) == []
+
+
+def test_a_defined_abbreviation_inside_the_node_name_counts_as_naming_it():
+    plan = {"name": "Grant GP", "aliases": []}
+    assert mentions("GP is reviewed each term.", plan, {"GP": "Grant Plan"})
+    assert not mentions("GP is reviewed each term.", plan, {})  # only an abbreviation the document defines
