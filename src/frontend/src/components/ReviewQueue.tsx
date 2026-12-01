@@ -169,7 +169,7 @@ export const ReviewQueue: React.FC<ReviewQueueProps> = ({ showToast, onQueueUpda
         <div className="card-body" style={{ padding: '0.875rem 1.5rem' }}>
           <div className="flex-between">
             <div className="flex-gap">
-              <ShieldAlert size={20} color="#8b5cf6" />
+              <ShieldAlert size={20} style={{ color: 'var(--purple-text)' }} />
               <div>
                 <strong style={{ fontSize: '0.95rem' }}>Curator Review Queue (Agent 2 Held-Out)</strong>
                 <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
@@ -246,7 +246,7 @@ export const ReviewQueue: React.FC<ReviewQueueProps> = ({ showToast, onQueueUpda
                     }}
                   >
                     <div className="flex-between" style={{ marginBottom: '0.25rem' }}>
-                      <strong style={{ color: isSelected ? '#c084fc' : 'var(--text-main)', fontSize: '0.95rem' }}>
+                      <strong style={{ color: isSelected ? 'var(--purple-text)' : 'var(--text-main)', fontSize: '0.95rem' }}>
                         {item.candidate?.name || 'Unnamed Candidate'}
                       </strong>
                       <span className="badge badge-purple">{item.candidate?.type || 'Entity'}</span>
@@ -291,7 +291,7 @@ export const ReviewQueue: React.FC<ReviewQueueProps> = ({ showToast, onQueueUpda
           <div className="card">
             <div className="card-header flex-between">
               <div className="card-title">
-                <UserCheck size={18} color="#34d399" />
+                <UserCheck size={18} style={{ color: 'var(--success-text)' }} />
                 <span>Decision & Inspector</span>
               </div>
               <button
@@ -304,23 +304,23 @@ export const ReviewQueue: React.FC<ReviewQueueProps> = ({ showToast, onQueueUpda
 
             <div className="card-body" style={{ maxHeight: '600px', overflowY: 'auto' }}>
               {/* Identifiers */}
-              <div style={{ background: '#0a0f1d', padding: '0.75rem', borderRadius: 6, marginBottom: '1rem', fontSize: '0.75rem', fontFamily: 'var(--font-mono)' }}>
-                <div style={{ color: 'var(--text-muted)' }}>Draft ID: <span style={{ color: '#93c5fd' }}>{selectedItem.draft_id}</span></div>
-                <div style={{ color: 'var(--text-muted)' }}>Batch ID: <span style={{ color: '#cbd5e1' }}>{selectedItem.batch_id}</span></div>
-                <div style={{ color: 'var(--text-muted)' }}>Doc ID: <span style={{ color: '#cbd5e1' }}>{selectedItem.document_id}</span></div>
+              <div style={{ background: 'var(--bg-input)', padding: '0.75rem', borderRadius: 6, marginBottom: '1rem', fontSize: '0.75rem', fontFamily: 'var(--font-mono)' }}>
+                <div style={{ color: 'var(--text-muted)' }}>Draft ID: <span style={{ color: 'var(--primary-text)' }}>{selectedItem.draft_id}</span></div>
+                <div style={{ color: 'var(--text-muted)' }}>Batch ID: <span style={{ color: 'var(--text-main)' }}>{selectedItem.batch_id}</span></div>
+                <div style={{ color: 'var(--text-muted)' }}>Doc ID: <span style={{ color: 'var(--text-main)' }}>{selectedItem.document_id}</span></div>
               </div>
 
               {/* Critiques from Verifier */}
               <div style={{ marginBottom: '1.25rem' }}>
-                <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: '#f59e0b' }}>
+                <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--warning-text)' }}>
                   <AlertTriangle size={14} /> Verifier Critiques ({selectedItem.critiques?.length || 0})
                 </label>
-                <div style={{ background: 'rgba(245, 158, 11, 0.08)', border: '1px solid rgba(245, 158, 11, 0.25)', borderRadius: 6, padding: '0.75rem' }}>
+                <div style={{ background: 'var(--warning-bg)', border: '1px solid var(--warning-border)', borderRadius: 6, padding: '0.75rem' }}>
                   {(selectedItem.critiques || []).length === 0 ? (
                     <span style={{ fontSize: '0.8rem', color: 'var(--text-dim)' }}>No written critiques.</span>
                   ) : (
                     selectedItem.critiques.map((c, i) => (
-                      <div key={i} style={{ fontSize: '0.8rem', color: '#fcd34d', marginBottom: i < selectedItem.critiques.length - 1 ? '0.5rem' : 0 }}>
+                      <div key={i} style={{ fontSize: '0.8rem', color: 'var(--warning-text)', marginBottom: i < selectedItem.critiques.length - 1 ? '0.5rem' : 0 }}>
                         • Attempt {i + 1}: {c ? `${c.kind}: ${c.detail}` : 'passed'}
                       </div>
                     ))

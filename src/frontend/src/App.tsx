@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react'
+import { Navigate, Route, Routes, useLocation } from 'react-router'
 import { AssistantChat } from './components/AssistantChat'
 import { DocumentManager } from './components/DocumentManager'
 import { GraphExplorer } from './components/GraphExplorer'
-import { Navbar, Tab } from './components/Navbar'
+import { Navbar } from './components/Navbar'
 import { ReviewQueue } from './components/ReviewQueue'
 import { DocumentRecord } from './types'
 
@@ -13,7 +14,7 @@ interface Toast {
 }
 
 export const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<Tab>('documents')
+  const { pathname } = useLocation()
   const [toasts, setToasts] = useState<Toast[]>([])
   const [heldOutCount, setHeldOutCount] = useState<number>(0)
 
@@ -45,10 +46,11 @@ export const App: React.FC = () => {
 
   return (
     <div className="app">
-      <Navbar activeTab={activeTab} setActiveTab={setActiveTab} heldOutCount={heldOutCount} />
+      <Navbar heldOutCount={heldOutCount} />
 
-      <main className={activeTab === 'assistant' ? 'container container-chat' : 'container'}>
-        {activeTab === 'documents' && (
+      <main className={`container${pathname === '/assistant' ? ' container-chat' : pathname === '/graph' ? ' container-wide' : ''}`}>
+        <Routes>
+          <Route path="/documents" element={
           <>
             <DocumentManager documents={documents} setDocuments={setDocuments} showToast={showToast} />
             {/* Held-out drafts live with their documents; the section shows only when something waits for review */}
@@ -57,13 +59,11 @@ export const App: React.FC = () => {
               <ReviewQueue showToast={showToast} onQueueUpdate={setHeldOutCount} />
             </section>
           </>
-        )}
-
-        {activeTab === 'assistant' && <AssistantChat showToast={showToast} />}
-
-        {activeTab === 'graph' && (
-          <GraphExplorer showToast={showToast} />
-        )}
+          } />
+          <Route path="/assistant" element={<AssistantChat showToast={showToast} />} />
+          <Route path="/graph" element={<GraphExplorer showToast={showToast} />} />
+          <Route path="*" element={<Navigate to="/documents" replace />} />
+        </Routes>
       </main>
 
       {/* Floating Toast Alerts */}

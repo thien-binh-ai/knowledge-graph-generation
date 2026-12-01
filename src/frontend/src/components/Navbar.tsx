@@ -1,25 +1,30 @@
 import React, { useEffect, useState } from 'react'
-import { Bot, FileText, Layers, Network, Settings } from 'lucide-react'
+import { Bot, FileText, Layers, Moon, Network, Settings, Sun } from 'lucide-react'
+import { NavLink } from 'react-router'
 import { getApiBaseUrl, pingBackend, setApiBaseUrl } from '../api'
 
-export type Tab = 'documents' | 'assistant' | 'graph'
-
 interface NavbarProps {
-  activeTab: Tab
-  setActiveTab: (tab: Tab) => void
   heldOutCount?: number
 }
 
-const TABS: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
+const TABS: Array<{ id: 'documents' | 'assistant' | 'graph'; label: string; icon: React.ReactNode }> = [
   { id: 'documents', label: 'Documents', icon: <FileText size={15} /> },
   { id: 'assistant', label: 'Assistant', icon: <Bot size={15} /> },
   { id: 'graph', label: 'Graph', icon: <Network size={15} /> },
 ]
 
-export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, heldOutCount = 0 }) => {
+export const Navbar: React.FC<NavbarProps> = ({ heldOutCount = 0 }) => {
   const [online, setOnline] = useState<boolean | null>(null)
   const [showConfig, setShowConfig] = useState(false)
   const [customUrl, setCustomUrl] = useState(getApiBaseUrl())
+  const [theme, setTheme] = useState(document.documentElement.dataset.theme ?? 'light')
+
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark'
+    document.documentElement.dataset.theme = next
+    localStorage.setItem('kg_theme', next)
+    setTheme(next)
+  }
 
   const checkStatus = async () => setOnline(await pingBackend())
 
@@ -39,18 +44,13 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, heldOut
 
         <nav className="nav-tabs" aria-label="Sections">
           {TABS.map((t) => (
-            <button
-              key={t.id}
-              className={`nav-tab ${activeTab === t.id ? 'active' : ''}`}
-              onClick={() => setActiveTab(t.id)}
-              aria-current={activeTab === t.id ? 'page' : undefined}
-            >
+            <NavLink key={t.id} to={`/${t.id}`} className={({ isActive }) => `nav-tab ${isActive ? 'active' : ''}`}>
               {t.icon}
               <span>{t.label}</span>
               {t.id === 'documents' && heldOutCount > 0 && (
                 <span className="nav-count" title={`${heldOutCount} draft(s) waiting for review`}>{heldOutCount}</span>
               )}
-            </button>
+            </NavLink>
           ))}
         </nav>
 
@@ -58,6 +58,14 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, heldOut
           <button className="status" onClick={checkStatus} title="Click to recheck the API">
             <span className={`status-dot ${online === null ? 'pending' : online ? 'up' : 'down'}`} />
             <span>{online === null ? 'Connecting' : online ? 'Online' : 'Offline'}</span>
+          </button>
+          <button
+            className="icon-btn"
+            onClick={toggleTheme}
+            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
           </button>
           <button className="icon-btn" onClick={() => setShowConfig(!showConfig)} title="API settings" aria-label="API settings">
             <Settings size={16} />

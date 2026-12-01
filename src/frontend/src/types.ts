@@ -6,6 +6,9 @@ export interface DocumentRecord {
   built_version?: number | null
   parsed?: boolean
   passage_count?: number
+  drafts_total?: number
+  drafts_done?: number
+  drafts_held_out?: number
   queued?: boolean
   timestamp?: string
 }

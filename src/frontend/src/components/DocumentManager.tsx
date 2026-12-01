@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Check, Copy, FileText, FileUp, RefreshCw, Trash2, Upload } from 'lucide-react'
-import { deleteDocument, getDocuments, uploadDocument, uploadNewVersion } from '../api'
+import { deleteDocument, getDocuments, uploadDocuments, uploadNewVersion } from '../api'
 import { DocumentRecord } from '../types'
 
 interface DocumentManagerProps {
@@ -17,6 +17,21 @@ const STATE_LABEL: Record<string, { label: string; tone: string }> = {
   Building: { label: 'Building', tone: 'badge-yellow' },
   Built: { label: 'Built', tone: 'badge-green' },
   Deleted: { label: 'Deleted', tone: 'badge-red' },
+}
+
+// The stage percentages are fixed milestones, not time estimates; only the draft count measures real work.
+function progressOf(doc: DocumentRecord): { percent: number; text: string } {
+  if (doc.state === 'Built') return { percent: 100, text: 'Done' }
+  if (doc.state === 'Uploaded') return { percent: 5, text: 'Parsing' }
+  if (doc.state === 'Parsed') return { percent: 10, text: 'Waiting to build' }
+  const total = doc.drafts_total ?? 0
+  if (!total) return { percent: 15, text: 'Drafting' }
+  const done = doc.drafts_done ?? 0
+  const held = doc.drafts_held_out ?? 0
+  return {
+    percent: 20 + Math.floor((80 * done) / total),
+    text: `${done} of ${total} drafts finished${held ? `, ${held} waiting for review` : ''}`,
+  }
 }
 
 export const DocumentManager: React.FC<DocumentManagerProps> = ({ documents, setDocuments, showToast }) => {
@@ -43,13 +58,20 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({ documents, set
     return () => clearInterval(timer)
   }, [])
 
-  const upload = async (file?: File | null) => {
-    if (!file) return
+  const upload = async (list?: FileList | null) => {
+    const files = Array.from(list ?? [])
+    if (!files.length) return
     setUploading(true)
     try {
-      const res = await uploadDocument(file)
-      setDocuments((prev) => [{ id: res.id, filename: file.name, state: res.state, version: 1 }, ...prev])
-      showToast(`${file.name} uploaded. Building its knowledge graph…`, 'success')
+      const results = await uploadDocuments(files)
+      const added = results.flatMap((r) =>
+        r.error === undefined ? [{ id: r.id, filename: r.filename, state: r.state, version: 1 }] : []
+      )
+      const failed = results.flatMap((r) => (r.error === undefined ? [] : [`${r.filename}: ${r.error}`]))
+      setDocuments((prev) => [...[...added].reverse(), ...prev])
+      const done = added.length === 1 ? `${added[0].filename} uploaded` : `${added.length} documents uploaded`
+      if (!failed.length) showToast(`${done}. Building the knowledge graph…`, 'success')
+      else showToast(`${added.length ? `${done}. ` : ''}Not uploaded: ${failed.join('; ')}`, 'error')
     } catch (err: any) {
       showToast(err.message || 'Upload failed', 'error')
     } finally {
@@ -121,15 +143,15 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({ documents, set
         onDrop={(e) => {
           e.preventDefault()
           setDragging(false)
-          if (!uploading) upload(e.dataTransfer.files?.[0])
+          if (!uploading) upload(e.dataTransfer.files)
         }}
       >
         <span className="dropzone-icon">{uploading ? <RefreshCw size={18} className="spinner" /> : <Upload size={18} />}</span>
         <div>
-          <div className="dropzone-title">{uploading ? 'Uploading…' : 'Drop a document here, or click to choose'}</div>
+          <div className="dropzone-title">{uploading ? 'Uploading…' : 'Drop documents here, or click to choose'}</div>
           <div className="dropzone-sub">PDF, Markdown or plain text</div>
         </div>
-        <input ref={uploadInput} type="file" accept={ACCEPT} hidden onChange={(e) => upload(e.target.files?.[0])} />
+        <input ref={uploadInput} type="file" accept={ACCEPT} multiple hidden onChange={(e) => upload(e.target.files)} />
       </div>
 
       <input ref={versionInput} type="file" accept={ACCEPT} hidden onChange={(e) => uploadVersion(e.target.files?.[0])} />
@@ -141,6 +163,7 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({ documents, set
           {visible.map((doc) => {
             const state = STATE_LABEL[doc.state] ?? { label: doc.state, tone: 'badge-blue' }
             const deleted = doc.state === 'Deleted'
+            const progress = progressOf(doc)
             return (
               <div key={doc.id} className={`doc-row ${deleted ? 'deleted' : ''}`}>
                 <FileText size={18} className="doc-icon" />
@@ -153,6 +176,18 @@ export const DocumentManager: React.FC<DocumentManagerProps> = ({ documents, set
                     {doc.version && doc.version > 1 && <span>v{doc.version}</span>}
                     {doc.passage_count !== undefined && <span>{doc.passage_count} passages</span>}
                   </div>
+                  {!deleted && (
+                    <div className="doc-progress">
+                      <progress
+                        className={doc.state === 'Built' ? 'complete' : ''}
+                        max={100}
+                        value={progress.percent}
+                        aria-label={`Build progress of ${doc.filename}`}
+                        aria-valuetext={`${progress.percent}%, ${progress.text}`}
+                      />
+                      <span>{progress.percent}% · {progress.text}</span>
+                    </div>
+                  )}
                 </div>
                 <span className={`badge ${state.tone}`}>
                   {doc.state === 'Building' && <RefreshCw size={10} className="spinner" />}

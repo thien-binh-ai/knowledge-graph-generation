@@ -116,6 +116,18 @@ export async function uploadDocument(file: File): Promise<{ id: string; state: s
   })
 }
 
+export type BatchUploadResult =
+  | { filename: string; id: string; state: string; error?: undefined }
+  | { filename: string; error: string }
+
+export async function uploadDocuments(files: File[]): Promise<BatchUploadResult[]> {
+  const formData = new FormData()
+  files.forEach((file) => formData.append('files', file, file.name))
+  return request<BatchUploadResult[]>('POST', '/documents/batch', {
+    body: formData,
+  })
+}
+
 export async function uploadDocumentText(filename: string, text: string): Promise<{ id: string; state: string }> {
   const file = new File([text], filename, { type: 'text/plain' })
   return uploadDocument(file)
