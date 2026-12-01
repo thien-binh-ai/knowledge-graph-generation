@@ -136,7 +136,7 @@ def verify_edge_draft(uow: ConstructionUnitOfWork, graph, intake, critic: Critic
             else:
                 merged = graph.was_merged(src["id"]) or graph.was_merged(tgt["id"])
                 flags = edge_checks.quote_flags(v, cited, windows[e.id], src, tgt, fresh.type, merged,
-                                                settings.REVIEW_HIGH_RISK, terms)
+                                                settings.REVIEW_HIGH_RISK, terms, settings.REVIEW_UNNAMED)
                 if flags:
                     fresh.flag(len(fresh.attempts), flags, **detail)
                 else:

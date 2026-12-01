@@ -16,7 +16,7 @@ def _fact_text(f) -> str:
 def _view(n, **extra) -> dict:
     return {"id": n.id, "name": n.name, "type": n.type, "aliases": n.aliases, "keywords": n.keywords,
             "invariants": n.invariants, "facts": [_fact_text(f) for f in n.facts], "embedding": n.embedding,
-            "verification": n.verification, **extra}
+            "facts_embedding": n.facts_embedding, "verification": n.verification, **extra}
 
 
 class GraphQueries:
@@ -33,10 +33,26 @@ class GraphQueries:
         return [_view(load_node(r), cosine=r.cosine) for r in rows]
 
     def active_roots(self) -> list[dict]:
-        """Every Active root (mapping warms its caches with them)."""
+        """Every Active root. Loads the whole graph: for small graphs and tests only, never on a request path."""
         with self._engine.connect() as conn:
             rows = conn.execute(text(f"select {NODE_COLUMNS} from nodes where state = 'Active'")).all()
         return [_view(load_node(r)) for r in rows]
+
+    def missing_facts_vectors(self, k: int) -> list[dict]:
+        """Up to k Active roots committed before facts vectors were stored (their facts_embedding is null)."""
+        with self._engine.connect() as conn:
+            rows = conn.execute(text(
+                "select id, data from nodes where state = 'Active' and facts_embedding is null order by id limit :k"
+            ), {"k": k}).all()
+        return [{"id": str(r.id), "text": " ".join(_fact_text(f) for f in r.data.get("facts", [])) or r.data["name"]}
+                for r in rows]
+
+    def store_facts_vectors(self, vectors: dict[str, list[float]]) -> None:
+        """Backfill only: a column write with no version bump, so no commit's optimistic lock is disturbed."""
+        with self._engine.begin() as conn:
+            for node_id, v in vectors.items():
+                conn.execute(text("update nodes set facts_embedding = cast(:v as vector) "
+                                  "where id = :id and facts_embedding is null"), {"id": node_id, "v": persist.vector(v)})
 
     def keyword_match(self, keywords: list[str], k: int) -> list[dict]:
         words = [w.lower() for w in keywords]
@@ -106,3 +122,29 @@ class GraphQueries:
             ), {"n": n}).all()
         nodes = [load_node(r) for r in rows]
         return [{"id": x.id, "name": x.name, "provenance": [p for f in x.facts for p in f["provenance"]]} for x in nodes]
+
+
+class CommunityQueries:
+    """Read-only: the summarised communities, for global questions."""
+
+    def __init__(self, engine: Engine):
+        self._engine = engine
+
+    def all(self) -> list[dict]:
+        """Every community, largest first: {id, title, summary, findings, size, node_ids, built_at}."""
+        with self._engine.connect() as conn:
+            rows = conn.execute(text(
+                "select id, data, built_at from communities "
+                "order by jsonb_array_length(data -> 'node_ids') desc, id")).all()
+        return [{"id": str(r.id), "title": r.data["title"], "summary": r.data["summary"],
+                 "findings": r.data["findings"], "size": len(r.data["node_ids"]), "node_ids": r.data["node_ids"],
+                 "built_at": r.built_at.isoformat()} for r in rows]
+
+
+def build_communities(engine: Engine, llm) -> dict:
+    """Rebuild the communities and summarise new or changed ones with `llm` (an LlmGateway)."""
+    from kg.graph.application.build_communities import build_communities as run
+    from kg.graph.infrastructure.community_summariser_llm import LlmCommunitySummariser
+    from kg.graph.infrastructure.sql_communities import SqlCommunityStore
+
+    return run(SqlCommunityStore(engine), LlmCommunitySummariser(llm))

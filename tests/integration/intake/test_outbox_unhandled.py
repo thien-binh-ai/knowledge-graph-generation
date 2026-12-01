@@ -40,3 +40,4 @@ def test_a_lane_busy_in_a_handler_does_not_stall_the_others(db):  # each lane's 
     first.join(timeout=5)
     second.join(timeout=5)
     assert not stalled
+

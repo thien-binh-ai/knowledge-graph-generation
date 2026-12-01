@@ -244,3 +244,31 @@ def test_chat_plain_question_skips_the_fast_path(db, monkeypatch):  # no user da
         done.set()
         worker.join()
     assert "verify" not in llm.calls and body["reply"] == "Under 5 seconds."
+
+
+def test_graph_pages_search_detail_and_neighbors(db):  # GET /graph/nodes paging, /search, /{id}, /neighbors
+    c, p = client(db), Pipeline(db, judge=FakeJudge(False))
+    p.generator.nodes = [
+        {"key": k, "name": name, "type": "requirement", "facts": [fact], "keywords": [], "invariants": []}
+        for k, name, fact in [("a", "Login timeout", LOGIN), ("b", "Auth limit", "Authentication limits are strict."),
+                              ("c", "Report cycle", "Reports are filed monthly.")]]
+    upload(c, (LOGIN + " Authentication limits are strict. Reports are filed monthly.").encode())
+    p.run()
+
+    first = c.get("/graph/nodes?limit=2&detail=false").json()
+    assert first["total"] == 3 and len(first["nodes"]) == 2 and first["next_cursor"]
+    assert "facts" not in first["nodes"][0]  # lightweight
+    rest = c.get(f"/graph/nodes?limit=2&detail=false&after={first['next_cursor']}").json()
+    assert len(rest["nodes"]) == 1 and rest["next_cursor"] is None
+    assert len({n["id"] for n in first["nodes"] + rest["nodes"]}) == 3
+
+    hits = c.get("/graph/nodes/search?q=login").json()["nodes"]
+    assert [h["name"] for h in hits] == ["Login timeout"]
+    detail = c.get(f"/graph/nodes/{hits[0]['id']}").json()
+    assert detail["facts"] == [LOGIN] and "trace" in detail
+    assert c.get("/graph/nodes/01900000-0000-7000-8000-000000000000").status_code == 404
+
+    hood = c.get(f"/graph/nodes/{hits[0]['id']}/neighbors").json()
+    assert [n["id"] for n in hood["nodes"]] == [hits[0]["id"]] and hood["relations"] == []
+    rels = c.get("/graph/relations").json()
+    assert set(rels) >= {"relations", "total", "next_cursor"}

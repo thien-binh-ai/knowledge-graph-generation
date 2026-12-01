@@ -66,6 +66,9 @@ REVIEW_TOOL_CALLS = int(_f("KG_REVIEW_TOOL_CALLS", 6))  # tool calls per review 
 # Review a high-risk relation (table row, level type, merged node) the critic accepted with high confidence on
 # a quote that passes every evidence check. Off: in the builds measured such reviews accepted 171 of 174, dropped 0.
 REVIEW_HIGH_RISK = os.environ.get("KG_REVIEW_HIGH_RISK", "false").lower() in ("true", "1", "yes")
+# Review a relation the critic accepted with high confidence on a quote that checks out, only because its passage
+# does not name both nodes. Off: in the build measured such reviews accepted 94 of 96 and dropped none.
+REVIEW_UNNAMED = os.environ.get("KG_REVIEW_UNNAMED", "false").lower() in ("true", "1", "yes")
 # OCR of scanned PDF pages only (pages with no text layer); text pages are read as they are
 OCR_CLAUDE_MODEL = os.environ.get("KG_OCR_CLAUDE_MODEL", "claude-sonnet-5-5")
 SCAN_MIN_CHARS = int(_f("KG_SCAN_MIN_CHARS", 20))  # a page with fewer text-layer characters is a scan
@@ -80,3 +83,5 @@ MAPPING_CONCURRENCY = int(_f("KG_MAPPING_CONCURRENCY", 2))  # questions answered
 
 # Agents that run as Deep Agents harnesses (tool calls) instead of one JSON call: generator,critic,judge,mapper
 DEEP_AGENTS = {a.strip() for a in os.environ.get("KG_DEEP_AGENTS", "").split(",") if a.strip()}
+# Rebuild graph communities (global search) when a document's batch settles; unchanged ones are reused
+COMMUNITIES_AUTO = os.environ.get("KG_COMMUNITIES_AUTO", "true").lower() in ("true", "1", "yes")

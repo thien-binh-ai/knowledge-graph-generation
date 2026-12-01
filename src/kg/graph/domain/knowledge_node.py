@@ -31,12 +31,17 @@ class KnowledgeNode:
     merged_into: str | None = None
     version: int = 0
     events: list[DomainEvent] = field(default_factory=list, repr=False)
+    facts_embedding: list[float] | None = field(default=None, repr=False)  # of facts_text(), read by mapping
 
     def _emit(self, name: str, /, **data) -> None:
         self.events.append(DomainEvent(name, {"node_id": self.id, **data}))
 
     def embedding_text(self) -> str:
         return f"{self.name}: " + " ".join(f["text"] for f in self.facts)
+
+    def facts_text(self) -> str:
+        """What mapping compares the query's facts with: the facts alone, or the name when there are none."""
+        return " ".join(f["text"] for f in self.facts) or self.name
 
     def passage_ids(self) -> set[str]:
         return {p["passage_id"] for f in self.facts for p in f["provenance"]}

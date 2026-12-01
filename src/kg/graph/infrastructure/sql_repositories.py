@@ -37,10 +37,12 @@ def load_node(r) -> KnowledgeNode:
     d = r.data
     return KnowledgeNode(str(r.id), r.state, d["name"], d["type"], d["facts"], d["keywords"], d["invariants"],
                          d["aliases"], r.verification, persist.parse_vector(r.embedding),
-                         r.merged_into and str(r.merged_into), r.version)
+                         r.merged_into and str(r.merged_into), r.version,
+                         facts_embedding=persist.parse_vector(getattr(r, "facts_embedding", None)))
 
 
-NODE_COLUMNS = "id, state, merged_into, verification, embedding::text as embedding, data, version"
+NODE_COLUMNS = ("id, state, merged_into, verification, embedding::text as embedding, "
+                "facts_embedding::text as facts_embedding, data, version")
 
 
 class SqlNodeRepository:
@@ -58,6 +60,7 @@ class SqlNodeRepository:
         persist.save(self._conn, "nodes", n, {
             "state": n.state, "merged_into": n.merged_into, "verification": n.verification,
             "embedding": persist.vector(n.embedding), "embedding_model": self._model,
+            "facts_embedding": persist.vector(n.facts_embedding),
             "data": {"name": n.name, "type": n.type, "aliases": n.aliases, "facts": n.facts,
                      "keywords": n.keywords, "invariants": n.invariants},
         })

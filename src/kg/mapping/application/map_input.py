@@ -10,30 +10,29 @@ from kg.shared.errors import NotFound, Rejected
 from kg.shared.ids import new_id
 
 POOL = 20  # roots fetched per signal before scoring; the request keeps the best k
-_FACT_VECTORS: dict[tuple[str, str], list[float]] = {}  # (embedder, node facts text) → vector
-_FACT_VECTORS_MAX = 20_000
+BACKFILL_BATCH = 64
 
 
-def _embed_cached(embedder: Embedder, texts: list[str]) -> list[list[float]]:
-    """Node fact texts repeat across requests; embedding them again cost ~3.5 s per request on CPU.
-    Keyed by the text itself, so a node whose facts change is embedded again."""
-    model = getattr(embedder, "model_name", "")
-    found = {t: v for t in dict.fromkeys(texts) if (v := _FACT_VECTORS.get((model, t))) is not None}
-    missing = [t for t in dict.fromkeys(texts) if t not in found]
-    if missing:
-        found.update(zip(missing, embedder.embed(missing)))
-        if len(_FACT_VECTORS) + len(missing) > _FACT_VECTORS_MAX:
-            _FACT_VECTORS.clear()  # shortcut: drop all when full, use an LRU if graphs outgrow 20k nodes
-        _FACT_VECTORS.update({(model, t): found[t] for t in missing})
-    return [found[t] for t in texts]  # from this call's copy: another worker thread may clear the cache meanwhile
+def _facts_vectors(embedder: Embedder, nodes: list[dict]) -> list[list[float]]:
+    """Each node's stored facts vector (written on commit). A node committed before vectors were stored is
+    embedded here, for this request only; the worker's backfill stores it for later ones. Memory per request is
+    the pool, never the graph."""
+    missing = [i for i, n in enumerate(nodes) if n.get("facts_embedding") is None]
+    fresh = embedder.embed([" ".join(nodes[i]["facts"]) or nodes[i]["name"] for i in missing]) if missing else []
+    vectors = [n.get("facts_embedding") for n in nodes]
+    for i, v in zip(missing, fresh):
+        vectors[i] = v
+    return vectors
 
 
 def warm_up(graph, embedder: Embedder) -> int:
-    """Embed every Active root's facts once, at worker start, so the first questions do not pay for it."""
-    texts = [" ".join(n["facts"]) or n["name"] for n in graph.active_roots()]
-    for i in range(0, len(texts), 64):
-        _embed_cached(embedder, texts[i:i + 64])
-    return len(texts)
+    """Store the facts vector of every Active root that has none, batch by batch (worker start). Reads one batch
+    at a time, so it holds a batch in memory whatever the size of the graph; afterwards new commits store theirs."""
+    done = 0
+    while batch := graph.missing_facts_vectors(BACKFILL_BATCH):
+        graph.store_facts_vectors(dict(zip([n["id"] for n in batch], embedder.embed([n["text"] for n in batch]))))
+        done += len(batch)
+    return done
 
 
 def receive_input(uow: MappingUnitOfWork, input: str) -> MappingRequest:
@@ -69,7 +68,7 @@ def map_input(uow: MappingUnitOfWork, graph, embedder: Embedder, extractor: Sign
     pool.update({n["id"]: n for n in graph.keyword_match(signals["keywords"] + signals["invariants"], POOL)})
     nodes = list(pool.values())
     facts_query = embedder.embed([" ".join(signals["facts"])])[0] if signals["facts"] else None
-    node_facts = _embed_cached(embedder, [" ".join(n["facts"]) or n["name"] for n in nodes]) if facts_query and nodes else []
+    node_facts = _facts_vectors(embedder, nodes) if facts_query and nodes else []
 
     candidates = []
     for i, n in enumerate(nodes):

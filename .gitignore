@@ -6,9 +6,7 @@ dist/
 .DS_Store
 .run/
 reports/
-worker.log
-api.log
-frontend.log
+*.log
 
 # local database dumps: they hold the full content of uploaded documents
 backups/

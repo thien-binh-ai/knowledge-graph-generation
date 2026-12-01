@@ -80,12 +80,15 @@ def structural_problem(type: str, source: dict, target: dict, quote: str, passag
 
 
 def quote_flags(verdict: dict, passage: dict | None, window: tuple[int, int], source: dict, target: dict,
-                type: str, merged: bool, review_high_risk: bool = True, terms: dict[str, str] | None = None
-                ) -> list[str]:
+                type: str, merged: bool, review_high_risk: bool = True, terms: dict[str, str] | None = None,
+                review_unnamed: bool = True) -> list[str]:
     """Why a critic's accept still needs a review (phase 4); empty when it can be committed.
 
     review_high_risk=False: the high-risk group (table row, level types, merged node) is reviewed only when the
-    critic was not sure (confidence below high). Its evidence checks above still apply in full."""
+    critic was not sure (confidence below high). Its evidence checks above still apply in full.
+    review_unnamed=False: a passage that does not name both nodes is reviewed only when the critic was not sure;
+    a sure accept on a quote found in its passage inside the window is taken (a node is often named in the
+    heading or row label one passage before, which the passage itself does not repeat)."""
     if passage is None:
         return ["the critic cited no passage"]
     flags = []
@@ -93,7 +96,8 @@ def quote_flags(verdict: dict, passage: dict | None, window: tuple[int, int], so
         flags.append(f"the critic's quote is not in passage [{passage['position']}]")
     if not window[0] <= passage["position"] <= window[1]:
         flags.append(f"passage [{passage['position']}] is outside the provenance window {list(window)}")
-    if not (mentions(passage["text"], source, terms) and mentions(passage["text"], target, terms)):
+    if not (mentions(passage["text"], source, terms) and mentions(passage["text"], target, terms)) and \
+            (review_unnamed or verdict.get("confidence") != "high" or flags):
         flags.append(f"passage [{passage['position']}] does not name both nodes")
     if verdict.get("confidence") == "low":
         flags.append("the critic's confidence is low")

@@ -133,3 +133,15 @@ def test_a_defined_abbreviation_inside_the_node_name_counts_as_naming_it():
     plan = {"name": "Grant GP", "aliases": []}
     assert mentions("GP is reviewed each term.", plan, {"GP": "Grant Plan"})
     assert not mentions("GP is reviewed each term.", plan, {})  # only an abbreviation the document defines
+
+
+def test_a_sure_accept_is_not_reviewed_only_because_the_passage_does_not_name_both_nodes():
+    office = {"name": "Quality Office", "aliases": []}
+    row = {"position": 4, "text": "It approves Plan A."}
+    sure = {"verdict": "accept", "quote": "It approves Plan A", "passage": 4, "confidence": "high"}
+    assert quote_flags(sure, row, (0, 10), office, A, "approves", False, False, review_unnamed=False) == []
+    unsure = {**sure, "confidence": "medium"}
+    assert any("does not name both" in f for f in
+               quote_flags(unsure, row, (0, 10), office, A, "approves", False, False, review_unnamed=False))
+    bad_quote = {**sure, "quote": "invented"}  # another doubt keeps the naming flag too
+    assert len(quote_flags(bad_quote, row, (0, 10), office, A, "approves", False, False, review_unnamed=False)) == 2

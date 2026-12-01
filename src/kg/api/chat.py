@@ -17,7 +17,7 @@ from sqlalchemy import text
 from kg.api import documents
 from kg.api.verify_result import Branch, Leaf, VerifyResult, quote_problems  # noqa: F401  (tests import them here)
 from kg.construction.domain.edge_checks import normalize
-from kg.graph.public import GraphQueries
+from kg.graph.public import CommunityQueries, GraphQueries
 from kg.intake.application.upload_document import upload_document
 from kg.intake.infrastructure.sql_repository import SqlIntakeUnitOfWork
 from kg.mapping.application.map_input import receive_input
@@ -117,6 +117,10 @@ You work through tools:
 - get_neighbors(node_id): the relations of a node, to walk to its levels, conditions, tables and definitions.
 - verify(target_ids): Agent 4 checks the user's data against each target node and returns, per target, a tree
   of its conditions with the user's values and the result true (reached), false (not reached) or unknown.
+- global_search(question): summaries of groups of related nodes across all documents. Use it instead of
+  ask_graph for questions about the documents as a whole: main themes, an overview, what they cover, how topics
+  compare. Answer from its summaries and findings; cite in points the node names a finding lists. For one
+  specific rule, amount or condition, use ask_graph.
 - list_documents() and document_status(document_id): what has been uploaded and how far generation is.
 
 Rules:
@@ -249,6 +253,9 @@ def _seen_nodes(actions: list[dict]) -> set[str]:
             names.add(r.get("name", ""))
         elif a.get("tool") == "get_neighbors" and isinstance(r, list):
             names |= {x.get("name", "") for x in r if isinstance(x, dict)}
+        elif a.get("tool") == "global_search" and isinstance(r, dict):
+            names |= {n for c in r.get("communities") or [] for f in c.get("findings") or []
+                      for n in f.get("nodes") or []}
     return {n for n in names if n}
 
 
@@ -411,7 +418,30 @@ def _tools(request: Request, attachment: tuple[str, bytes] | None, message: str 
         return {"document_id": document_id, "state": doc.state, "built_version": doc.built_version,
                 "node_drafts": {s: n for s, n in drafts}}
 
-    return [ask_graph, get_node, get_neighbors, verify, upload_document_, list_documents, document_status]
+    def global_search(question: str) -> dict:
+        """For questions about the documents as a whole (main themes, an overview, what they cover, how topics
+        compare): the summarised communities of related nodes, most relevant first, each with a title, a summary
+        and findings that name the nodes they come from. Not for one specific rule: use ask_graph for that."""
+        return {"question": question, "communities": rank_communities(CommunityQueries(engine).all(), question)}
+
+    return [ask_graph, get_node, get_neighbors, verify, global_search, upload_document_, list_documents,
+            document_status]
+
+
+GLOBAL_TOP = 6  # communities returned by global_search
+
+
+def rank_communities(communities: list[dict], question: str, top: int = GLOBAL_TOP) -> list[dict]:
+    """The communities that share the most words with the question (accents and case ignored), larger ones first
+    on a tie; a question about everything shares no word, so it gets the largest ones."""
+    words = set(normalize(question).split())
+
+    def score(c):
+        body = " ".join([c["title"], c["summary"], *(f["text"] for f in c["findings"])])
+        return (len(words & set(normalize(body).split())), c["size"])
+    ranked = sorted(communities, key=score, reverse=True)[:top]
+    return [{"title": c["title"], "summary": c["summary"], "findings": c["findings"], "size": c["size"]}
+            for c in ranked]
 
 
 def _options(graph, candidates: list[dict]) -> list[dict]:

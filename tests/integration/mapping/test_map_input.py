@@ -79,30 +79,44 @@ def test_empty_graph_is_no_match_without_candidates(db):  # case 47
     assert (r.state, r.candidates) == ("NoMatch", [])
 
 
-def test_node_fact_vectors_are_cached_and_follow_fact_changes():
-    from kg.mapping.application import map_input as mi
+class Counting(FakeEmbedder):
+    def __init__(self):
+        self.texts: list[str] = []
 
-    class Counting(FakeEmbedder):
-        calls = 0
+    def embed(self, texts):
+        self.texts += texts
+        return super().embed(texts)
 
-        def embed(self, texts):
-            Counting.calls += len(texts)
-            return super().embed(texts)
 
-    mi._FACT_VECTORS.clear()
+def test_commit_stores_the_facts_vector(db):
+    p = Pipeline(db, judge=FakeJudge(False))
+    build(p, n("a", "Login timeout", TIMEOUT))
+    assert p.one("select count(*) from nodes where state = 'Active' and facts_embedding is not null") == 1
+
+
+def test_mapping_reads_stored_facts_vectors_instead_of_embedding_nodes(db):
+    from kg.graph.public import GraphQueries
+    from kg.mapping.application.map_input import map_input
+    p = Pipeline(db, judge=FakeJudge(False), extractor=FakeExtractor(
+        {"facts": [QUERY], "keywords": ["login"], "invariants": []}))
+    build(p, n("a", "Login timeout", TIMEOUT, ["login"]))
+    request = receive_input(SqlMappingUnitOfWork(db), QUERY)
     e = Counting()
-    first = mi._embed_cached(e, ["a b", "c d", "a b"])
-    assert Counting.calls == 2 and first[0] == first[2]
-    mi._embed_cached(e, ["a b", "c d"])
-    assert Counting.calls == 2  # cached
-    mi._embed_cached(e, ["a b changed"])
-    assert Counting.calls == 3  # a node whose facts changed is embedded again
+    map_input(SqlMappingUnitOfWork(db), GraphQueries(db), e, p.extractor, request.id)
+    assert TIMEOUT not in e.texts  # only the query and its facts are embedded, not the node's facts
+    with SqlMappingUnitOfWork(db) as uow:
+        assert uow.requests.get(request.id).candidates[0]["scores"]["facts"] > 0
 
 
-def test_warm_up_embeds_active_roots(db):
+def test_warm_up_backfills_only_nodes_without_a_vector(db):
     from kg.graph.public import GraphQueries
     from kg.mapping.application import map_input as mi
     p = Pipeline(db, judge=FakeJudge(False))
-    build(p, n("a", "Login timeout", TIMEOUT, ["timeout"]))
-    mi._FACT_VECTORS.clear()
-    assert mi.warm_up(GraphQueries(db), p.embedder) == 1 and len(mi._FACT_VECTORS) == 1
+    build(p, n("a", "Login timeout", TIMEOUT), n("b", "Auth limit", "Authentication limits are strict."))
+    from sqlalchemy import text
+    with db.begin() as conn:  # as if committed before vectors were stored
+        conn.execute(text("update nodes set facts_embedding = null where data ->> 'name' = 'Login timeout'"))
+    e = Counting()
+    assert mi.warm_up(GraphQueries(db), e) == 1 and e.texts == [TIMEOUT]
+    assert p.one("select count(*) from nodes where facts_embedding is null") == 0
+    assert mi.warm_up(GraphQueries(db), e) == 0  # nothing left: a restart embeds nothing

@@ -64,6 +64,7 @@ def _write(uow, embedder, event, facts, probe, judged) -> str | None:
             root = KnowledgeNode.create(new_id(), event["draft_id"], event["name"], event["type"], facts,
                                         event["keywords"], event["invariants"], event["verification"])
             root.embedding = probe
+            root.facts_embedding = embedder.embed([root.facts_text()])[0]  # mapping reads it instead of embedding
             _judged(root, event, decided)
             uow.nodes.save(root)
         else:
@@ -72,7 +73,7 @@ def _write(uow, embedder, event, facts, probe, judged) -> str | None:
                         event["verification"])
             for other in others:
                 other.merge_into(root)  # NodesMerged → P10 reconciles their relations
-            root.embedding = embedder.embed([root.embedding_text()])[0]  # P10: re-embed the root
+            root.embedding, root.facts_embedding = embedder.embed([root.embedding_text(), root.facts_text()])  # P10
             _judged(root, event, decided)
             for n in [root, *others]:
                 uow.nodes.save(n)

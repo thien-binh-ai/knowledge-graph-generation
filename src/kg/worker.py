@@ -24,7 +24,7 @@ from kg.graph.application.commit_node import commit_node, reconcile_relations
 from kg.graph.application.link_relation import link_relation
 from kg.graph.application.remove_provenance import remove_provenance, retire_relations_of
 from kg.graph.infrastructure.sql_repositories import SqlGraphUnitOfWork
-from kg.graph.public import GraphQueries
+from kg.graph.public import GraphQueries, build_communities
 from kg.intake.application.parse_document import parse_document
 from kg.intake.application.track_batch import mark_building, mark_built
 from kg.intake.infrastructure.parser import parse
@@ -45,6 +45,7 @@ class Agents:
     judge: object  # merge confirmation (A4)
     extractor: object  # Agent 3 signals
     ocr: object = None  # scanned PDF pages only; None: such a page yields no passage
+    community_llm: object = None  # writes community summaries for global search; None: not rebuilt
 
 
 def handlers(engine: Engine, a: Agents) -> dict[str, list]:
@@ -81,6 +82,12 @@ def handlers(engine: Engine, a: Agents) -> dict[str, list]:
     def retire(e): retire_relations_of(gu(), e["node_id"])  # P13
     def cancel(e): cancel_batch(cu(), e["document_id"])  # P14
     def map_(e): map_input(SqlMappingUnitOfWork(engine), graph, a.embedder, a.extractor, e["request_id"])
+    def communities(e):  # global search: re-summarise only the communities this build changed
+        if settings.COMMUNITIES_AUTO and a.community_llm is not None:
+            try:  # a failure must not retry the event: built and propose share it and already ran
+                build_communities(engine, a.community_llm)
+            except Exception:  # noqa: BLE001 - stale summaries only; POST /graph/communities/rebuild redoes it
+                log.exception("community rebuild failed")
 
     return {
         "DocumentUploaded": [parse_],
@@ -106,7 +113,7 @@ def handlers(engine: Engine, a: Agents) -> dict[str, list]:
         "EdgeDraftNeedsReview": [settle],
         "EdgeDraftAccepted": [link, settle],
         "EdgeDraftDropped": [settle],
-        "BatchSettled": [built, propose],
+        "BatchSettled": [built, propose, communities],
         "PromptRevisionProposed": [regression],
         "PromptVersionActivated": [next_waiting],
         "PromptVersionRolledBack": [next_waiting],
@@ -149,6 +156,7 @@ def real_agents() -> Agents:
         harness_judge.build(check_llm) if "judge" in deep else LlmSameNodeJudge(check_llm),
         harness_mapper.build(extractor_llm, graph, embedder) if "mapper" in deep else LlmSignalExtractor(extractor_llm),
         AnthropicOcr() if anthropic else None,
+        AnthropicLlm(model=settings.CHECK_CLAUDE_MODEL, effort=None) if anthropic else llm,
     )
     for name in ("generator", "critic", "judge", "mapper"):
         log.info("agent=%s mode=%s", name, "harness" if name in deep else "json")

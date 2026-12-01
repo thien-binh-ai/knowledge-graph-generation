@@ -232,13 +232,14 @@ export interface GraphNode {
   name: string
   type: string
   state: string
-  verification: string
-  merged_into: string | null
-  aliases: string[]
-  keywords: string[]
-  invariants: string[]
-  facts: string[]
   is_draft?: boolean
+  // detail fields: the graph list omits them (detail=false); getNodeDetail fills them on demand
+  verification?: string
+  merged_into?: string | null
+  aliases?: string[]
+  keywords?: string[]
+  invariants?: string[]
+  facts?: string[]
   trace?: NodeTrace
 }
 
@@ -262,13 +263,47 @@ export interface GraphStats {
   edge_drafts?: number
 }
 
-export async function getGraphNodes(state = 'Active'): Promise<{ nodes: GraphNode[]; total: number }> {
-  // the API default is 100; the graph view needs every node, or a new node pushes an older one out of the list
-  return request<{ nodes: GraphNode[]; total: number }>('GET', `/graph/nodes?state=${state}&limit=500`)
+// How many nodes the canvas draws at once. The graph itself has no limit: the view loads up to this many
+// lightweight rows, page by page, and reaches the rest through search and neighborhoods.
+export const GRAPH_RENDER_BUDGET = 5000
+const PAGE = 2000
+
+async function pages<T>(path: string, key: 'nodes' | 'relations', budget: number): Promise<{ items: T[]; total: number }> {
+  const items: T[] = []
+  let after: string | null = null
+  let total = 0
+  do {
+    const sep = path.includes('?') ? '&' : '?'
+    const page: Record<string, unknown> = await request('GET',
+      `${path}${sep}limit=${Math.min(PAGE, budget - items.length)}${after ? `&after=${after}` : ''}`)
+    items.push(...((page[key] as T[]) || []))
+    total = (page.total as number) ?? items.length
+    after = (page.next_cursor as string | null) ?? null
+  } while (after && items.length < budget)
+  return { items, total }
 }
 
-export async function getGraphRelations(): Promise<{ relations: GraphRelation[]; total: number }> {
-  return request<{ relations: GraphRelation[]; total: number }>('GET', '/graph/relations?limit=500')
+export async function getGraphNodes(state = 'Active', budget = GRAPH_RENDER_BUDGET): Promise<{ nodes: GraphNode[]; total: number }> {
+  const { items, total } = await pages<GraphNode>(`/graph/nodes?state=${state}&detail=false`, 'nodes', budget)
+  return { nodes: items, total }
+}
+
+export async function getGraphRelations(budget = GRAPH_RENDER_BUDGET * 3): Promise<{ relations: GraphRelation[]; total: number }> {
+  const { items, total } = await pages<GraphRelation>('/graph/relations', 'relations', budget)
+  return { relations: items, total }
+}
+
+export async function getNodeDetail(id: string): Promise<GraphNode> {
+  return request<GraphNode>('GET', `/graph/nodes/${id}`)
+}
+
+export async function searchGraphNodes(q: string): Promise<{ nodes: GraphNode[] }> {
+  return request<{ nodes: GraphNode[] }>('GET', `/graph/nodes/search?q=${encodeURIComponent(q)}`)
+}
+
+export async function getNodeNeighbors(id: string, depth = 1):
+  Promise<{ nodes: GraphNode[]; relations: GraphRelation[]; truncated: boolean }> {
+  return request('GET', `/graph/nodes/${id}/neighbors?depth=${depth}`)
 }
 
 export async function getGraphStats(): Promise<GraphStats> {

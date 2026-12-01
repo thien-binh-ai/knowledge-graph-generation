@@ -19,7 +19,10 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
-import { getGraphNodes, getGraphRelations, getGraphStats, GraphNode, GraphRelation, GraphStats } from '../api'
+import {
+  getGraphNodes, getGraphRelations, getGraphStats, getNodeDetail, getNodeNeighbors, searchGraphNodes,
+  GraphNode, GraphRelation, GraphStats,
+} from '../api'
 
 interface GraphExplorerProps {
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void
@@ -131,6 +134,19 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
   const dragStartPosRef = useRef({ x: 0, y: 0 })
   const hoveredNodeRef = useRef<SimNode | null>(null)
   const isolatedZoneRef = useRef<IsolatedZone | null>(null)
+  // The list endpoints return lightweight nodes; full detail (facts, trace, ...) is fetched per node on demand
+  const detailRef = useRef<Map<string, GraphNode>>(new Map())
+  const [, setDetailVersion] = useState(0)
+  const withDetail = (n: GraphNode): GraphNode => {
+    const d = detailRef.current.get(n.id)
+    return d ? { ...d, ...n } : n
+  }
+  // Nodes and relations pulled in by search / neighborhood beyond the loaded pages; kept across refreshes
+  const extraNodesRef = useRef<Map<string, GraphNode>>(new Map())
+  const extraRelsRef = useRef<Map<string, GraphRelation>>(new Map())
+  const [nodeTotal, setNodeTotal] = useState(0)
+  const [relTotal, setRelTotal] = useState(0)
+  const [serverHits, setServerHits] = useState<GraphNode[]>([])
 
   const fetchData = async (isInitial = false) => {
     setLoading(true)
@@ -140,8 +156,13 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
         getGraphRelations(),
         getGraphStats(),
       ])
-      const fetchedNodes = (nodeRes.nodes || []).filter((n) => showDraftsRef.current || !n.is_draft)
-      const fetchedRels = relRes.relations || []
+      const loaded = new Set((nodeRes.nodes || []).map((n) => n.id))
+      const fetchedNodes = [...(nodeRes.nodes || []), ...[...extraNodesRef.current.values()].filter((n) => !loaded.has(n.id))]
+        .filter((n) => showDraftsRef.current || !n.is_draft)
+      const loadedRels = new Set((relRes.relations || []).map((r) => r.id))
+      const fetchedRels = [...(relRes.relations || []), ...[...extraRelsRef.current.values()].filter((r) => !loadedRels.has(r.id))]
+      setNodeTotal(nodeRes.total)
+      setRelTotal(relRes.total)
 
       setNodes(fetchedNodes)
       setRelations(fetchedRels)
@@ -174,7 +195,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
         fetchedNodes.forEach((n) => {
           const simN = nodeMap.get(n.id)
           if (simN) {
-            simN.entityData = n
+            simN.entityData = withDetail(n)
             simN.name = n.name
             simN.type = n.type
             simN.color = getNodeColor(n.type)
@@ -347,7 +368,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
         vy: 0,
         radius: 26,
         color: getNodeColor(n.type),
-        entityData: n,
+        entityData: withDetail(n),
       }
     })
 
@@ -413,9 +434,9 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
       const isolated = !linked.has(n.id)
       const sim: SimNode = old ?? {
         id: n.id, kind: 'entity', name: n.name, type: n.type, x: 0, y: 0, vx: 0, vy: 0, radius: 26,
-        color: getNodeColor(n.type), entityData: n,
+        color: getNodeColor(n.type), entityData: withDetail(n),
       }
-      Object.assign(sim, { entityData: n, name: n.name, type: n.type, color: getNodeColor(n.type) })
+      Object.assign(sim, { entityData: withDetail(n), name: n.name, type: n.type, color: getNodeColor(n.type) })
       if (old && !!old.isolated === isolated) kept.push(sim)
       else (isolated ? placeInZone : placeInGraph).push(sim)
       sim.isolated = isolated
@@ -487,6 +508,44 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
     fetchData(true)
   }, [])
 
+  // Full detail for the node being looked at, once per node
+  const loadDetail = async (sim: SimNode | null) => {
+    if (!sim || detailRef.current.has(sim.id)) return
+    try {
+      const d = await getNodeDetail(sim.id)
+      detailRef.current.set(sim.id, d)
+      sim.entityData = withDetail(sim.entityData ?? d)
+      setDetailVersion((v) => v + 1)
+    } catch {
+      /* the panel shows the lightweight fields */
+    }
+  }
+  useEffect(() => { loadDetail(selectedSimNode) }, [selectedSimNode])
+  useEffect(() => { loadDetail(hoveredSimNode) }, [hoveredSimNode])
+
+  // Search the whole graph on the server, not only the loaded nodes
+  useEffect(() => {
+    const q = searchTerm.trim()
+    if (q.length < 2) { setServerHits([]); return }
+    const t = setTimeout(() => {
+      searchGraphNodes(q).then((r) => setServerHits(r.nodes || [])).catch(() => setServerHits([]))
+    }, 300)
+    return () => clearTimeout(t)
+  }, [searchTerm])
+
+  // Bring a node and its neighborhood onto the canvas, even when it is beyond the loaded pages
+  const expandNeighborhood = async (id: string) => {
+    try {
+      const r = await getNodeNeighbors(id, 1)
+      r.nodes.forEach((n) => extraNodesRef.current.set(n.id, n))
+      r.relations.forEach((rel) => extraRelsRef.current.set(rel.id, rel))
+      if (r.truncated) showToast('Neighborhood truncated: too many neighbors to draw', 'info')
+      await fetchData(false)
+    } catch (err: any) {
+      showToast(err.message || 'Failed to load neighbors', 'error')
+    }
+  }
+
   useEffect(() => {
     showDraftsRef.current = showDrafts
     fetchData(true)
@@ -537,16 +596,30 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
         const centerGravity = 0.003
 
         // 1. Repulsion between all node pairs (nodes without relations stay in their zone)
+        // Only pairs closer than CUTOFF push each other, so a grid of CUTOFF-sized cells finds them:
+        // each node is compared with the nodes of its own and the 8 neighboring cells, not with every node.
+        const CUTOFF = 450
         const moving = simNodes.filter((n) => !n.isolated)
-        for (let i = 0; i < moving.length; i++) {
-          for (let j = i + 1; j < moving.length; j++) {
-            const n1 = moving[i]
-            const n2 = moving[j]
+        const grid = new Map<string, SimNode[]>()
+        for (const n of moving) {
+          const key = `${Math.floor(n.x / CUTOFF)},${Math.floor(n.y / CUTOFF)}`
+          const cell = grid.get(key)
+          if (cell) cell.push(n)
+          else grid.set(key, [n])
+        }
+        const index = new Map(moving.map((n, i) => [n, i]))
+        for (const n1 of moving) {
+          const gx = Math.floor(n1.x / CUTOFF)
+          const gy = Math.floor(n1.y / CUTOFF)
+          const i = index.get(n1)!
+          for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
+            for (const n2 of grid.get(`${gx + ox},${gy + oy}`) ?? []) {
+            if (index.get(n2)! <= i) continue // each pair once
             const dx = n2.x - n1.x
             const dy = n2.y - n1.y
             const distSq = dx * dx + dy * dy || 1
             const dist = Math.sqrt(distSq)
-            if (dist < 450) {
+            if (dist < CUTOFF) {
               const force = kRepulsion / distSq
               const fx = (dx / dist) * force
               const fy = (dy / dist) * force
@@ -554,6 +627,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
               n1.vy -= fy
               n2.vx += fx
               n2.vy += fy
+            }
             }
           }
         }
@@ -880,12 +954,15 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
   })
   const isolatedCount = nodes.filter((n) => !linkedIds.has(n.id)).length
 
-  const filteredNodes = nodes.filter(
+  const localHits = nodes.filter(
     (n) =>
       n.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
       (n.type && n.type.toLowerCase().includes(searchTerm.toLowerCase())) ||
       (n.keywords && n.keywords.some((k) => k.toLowerCase().includes(searchTerm.toLowerCase())))
   )
+  // plus matches from the whole graph that are not loaded on the canvas
+  const localIds = new Set(localHits.map((n) => n.id))
+  const filteredNodes = [...localHits, ...serverHits.filter((n) => !localIds.has(n.id))]
 
   return (
     <div>
@@ -904,6 +981,9 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
           </div>
           <div style={{ fontSize: '1.5rem', fontWeight: 700, color: '#60a5fa', marginTop: '0.2rem' }}>
             {nodes.length}
+            {nodeTotal > nodes.length && (
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}> / {nodeTotal}</span>
+            )}
           </div>
         </div>
 
@@ -913,6 +993,9 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
           </div>
           <div style={{ fontSize: '1.5rem', fontWeight: 700, color: '#f59e0b', marginTop: '0.2rem' }}>
             {relations.length}
+            {relTotal > relations.length && (
+              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}> / {relTotal}</span>
+            )}
           </div>
         </div>
 
@@ -1279,6 +1362,14 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
                     </div>
                     <button
                       className="btn btn-secondary btn-sm"
+                      style={{ padding: '0.2rem 0.5rem', marginLeft: 'auto', marginRight: '0.4rem' }}
+                      title="Load this node's neighbors onto the canvas"
+                      onClick={() => expandNeighborhood(selectedSimNode.id)}
+                    >
+                      <Network size={14} /> Neighbors
+                    </button>
+                    <button
+                      className="btn btn-secondary btn-sm"
                       style={{ padding: '0.2rem 0.4rem' }}
                       onClick={() => setSelectedSimNode(null)}
                     >
@@ -1481,6 +1572,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
                     onClick={() => {
                       const sim = simNodesRef.current.find((s) => s.id === n.id)
                       if (sim) setSelectedSimNode(sim)
+                      else expandNeighborhood(n.id) // not loaded yet: bring it and its neighbors in
                       setViewMode('visual')
                     }}
                     style={{
