@@ -1,0 +1,140 @@
+name: Deploy
+
+# Deploys the images on GHCR to the production server over SSH, through a jump host (bastion) when one is set.
+# Two SSH logins, as by hand: GitHub runner -> ssh JUMP_USER@JUMP_HOST -> ssh DEPLOY_USER@DEPLOY_HOST, then
+# docker compose pull / migrate / up on the target. The second login uses the jump host's own key.
+#
+#   a tag v* is built by "CI/CD Pipeline"  -> deploys that tag once its build has succeeded
+#   manual run (Actions > Deploy > Run workflow) -> deploys `latest`, or the version typed in
+#
+# Configuration is ONE secret, ENV_PRODUCTION (layout: deploy/ENV_PRODUCTION.example): the server and jump host
+# addresses, the SSH key, the host keys and the app's .env. It is split on the runner; the key and the addresses
+# stay on the runner, only the app's .env is written to the server.
+on:
+  workflow_run:
+    workflows: ["CI/CD Pipeline"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Image tag to deploy (e.g. v0.0.2). Empty = latest"
+        required: false
+        default: ""
+
+# One deployment at a time; a new one waits instead of cancelling the one in progress
+concurrency:
+  group: certabot2.0-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to Production Server
+    # workflow_run fires for every CI/CD run: deploy only a successful build of a v* tag
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      # the compose file and deploy.sh of the commit that was built (the tag), not of main
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Version to deploy
+        id: version
+        env:
+          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          v="${INPUT:-${RUN_TAG:-latest}}"
+          [ "${{ github.event_name }}" = workflow_dispatch ] && [ -z "$INPUT" ] && v=latest
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+          echo "Deploying images tagged: $v"
+
+      - name: Split ENV_PRODUCTION
+        env:
+          ENV_PRODUCTION: ${{ secrets.ENV_PRODUCTION }}
+        run: |
+          umask 077
+          d="$RUNNER_TEMP/deploy"; mkdir -p "$d"
+          [ -n "$ENV_PRODUCTION" ] || { echo "::error::Add the ENV_PRODUCTION secret (layout: deploy/ENV_PRODUCTION.example)"; exit 1; }
+          printf '%s\n' "$ENV_PRODUCTION" > "$d/all.env"
+          scripts/split_env_production.sh "$d/all.env" "$d"
+          rm -f "$d/all.env"
+          # connection settings for the next steps, masked in the log
+          while IFS='=' read -r k v; do
+            [ -n "$k" ] || continue
+            echo "::add-mask::$v"; echo "$k=$v" >> "$GITHUB_ENV"
+          done < "$d/deploy.env"
+
+      - name: SSH key and pinned host keys
+        run: |
+          d="$RUNNER_TEMP/deploy"
+          install -d -m 700 ~/.ssh
+          cp "$d/known_hosts" ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
+          eval "$(ssh-agent -s)" > /dev/null
+          ssh-add "$d/ssh_key" 2> /dev/null || { echo "::error::The DEPLOY_SSH_KEY block in ENV_PRODUCTION is not a valid private key"; exit 1; }
+          rm -f "$d/ssh_key"
+          { echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK"; echo "SSH_AGENT_PID=$SSH_AGENT_PID"; } >> "$GITHUB_ENV"
+
+      # The old TARGET_* names are still accepted; DEPLOY_* wins when both are set
+      - name: Connection settings
+        run: |
+          {
+            echo "DEPLOY_HOST=${DEPLOY_HOST:-${TARGET_HOST:-}}"
+            echo "DEPLOY_USER=${DEPLOY_USER:-${TARGET_USER:-}}"
+            echo "DEPLOY_PORT=${DEPLOY_PORT:-${TARGET_PORT:-22}}"
+          } >> "$GITHUB_ENV"
+
+      # A fast, clear failure naming the hop that does not answer, before anything changes on the server
+      - name: Check the SSH path (runner -> jump host -> target)
+        run: |
+          opts=(-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes)
+          if [ -z "${JUMP_HOST:-}" ]; then
+            ssh "${opts[@]}" -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" true \
+              || { echo "::error::Cannot reach ${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_PORT}"; exit 1; }
+            echo "target: ok"; exit 0
+          fi
+          ssh "${opts[@]}" -p "${JUMP_PORT:-22}" "${JUMP_USER}@${JUMP_HOST}" true \
+            || { echo "::error::Login 1 failed: ${JUMP_USER}@${JUMP_HOST}:${JUMP_PORT:-22} (deploy key not in the jump host's authorized_keys, or its host key missing from KNOWN_HOSTS)"; exit 1; }
+          echo "login 1 (jump host): ok"
+          if [ "${JUMP_MODE:-nested}" = proxy ]; then
+            ssh "${opts[@]}" -J "${JUMP_USER}@${JUMP_HOST}:${JUMP_PORT:-22}" -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" true \
+              || { echo "::error::Login 2 failed: ${DEPLOY_USER}@${DEPLOY_HOST} through the jump host (deploy key not authorised on the target)"; exit 1; }
+          else
+            ssh "${opts[@]}" -p "${JUMP_PORT:-22}" "${JUMP_USER}@${JUMP_HOST}" \
+              "ssh -o BatchMode=yes -o ConnectTimeout=15 -p $DEPLOY_PORT ${DEPLOY_USER}@${DEPLOY_HOST} true" \
+              || { echo "::error::Login 2 failed: from the jump host, ssh ${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_PORT} (the jump host's own key is not authorised on the target, or the target's host key is not in the jump host's known_hosts)"; exit 1; }
+          fi
+          echo "login 2 (target from the jump host): ok"
+
+      # Pin the version: the compose file pulls :latest; a tag deploy pulls exactly the images built for that tag
+      - name: Pin the image version
+        if: steps.version.outputs.tag != 'latest'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          sed -i -E "s#(image: ghcr\.io/[^ ]+/certabot2\.0/[a-z]+):latest#\1:${TAG}#" docker-compose.yml
+          grep -n "image: ghcr" docker-compose.yml
+
+      - name: Deploy
+        env:
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || env.DEPLOY_PATH || 'certabot2.0' }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ENV_FILE: ${{ runner.temp }}/deploy/app.env
+        run: ./deploy.sh
+
+      - name: Remove deploy files
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/deploy"
+          if [ -n "${SSH_AGENT_PID:-}" ]; then kill "$SSH_AGENT_PID" 2> /dev/null || true; fi
