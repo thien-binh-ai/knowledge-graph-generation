@@ -1,15 +1,15 @@
 name: Deploy
 
-# Deploys the images on GHCR to the production server over SSH, through a jump host (bastion) when one is set.
-# Two SSH logins, as by hand: GitHub runner -> ssh JUMP_USER@JUMP_HOST -> ssh DEPLOY_USER@DEPLOY_HOST, then
-# docker compose pull / migrate / up on the target. The second login uses the jump host's own key.
+# Deploys the images on GHCR to the production server: two SSH logins with passwords, as by hand,
+#   GitHub runner -> JUMP_USER@JUMP_HOST (login 1) -> DEPLOY_USER@DEPLOY_HOST (login 2)
+# then, on the server: docker compose pull, migrations, docker compose up -d, wait for healthy (deploy.sh).
 #
 #   a tag v* is built by "CI/CD Pipeline"  -> deploys that tag once its build has succeeded
 #   manual run (Actions > Deploy > Run workflow) -> deploys `latest`, or the version typed in
 #
-# Configuration is ONE secret, ENV_PRODUCTION (layout: deploy/ENV_PRODUCTION.example): the server and jump host
-# addresses, the SSH key, the host keys and the app's .env. It is split on the runner; the key and the addresses
-# stay on the runner, only the app's .env is written to the server.
+# Configuration is ONE secret, ENV_PRODUCTION (layout: deploy/ENV_PRODUCTION.example): the jump host and server
+# logins plus the app's .env. It is split on the runner; the logins stay on the runner, only the app's .env is
+# written to the server.
 on:
   workflow_run:
     workflows: ["CI/CD Pipeline"]
@@ -68,57 +68,20 @@ jobs:
           printf '%s\n' "$ENV_PRODUCTION" > "$d/all.env"
           scripts/split_env_production.sh "$d/all.env" "$d"
           rm -f "$d/all.env"
-          # connection settings for the next steps, masked in the log
-          while IFS='=' read -r k v; do
+          # connection settings for the next steps; passwords and addresses masked in the log
+          while IFS= read -r line; do
+            k="${line%%=*}"; v="${line#*=}"
             [ -n "$k" ] || continue
-            echo "::add-mask::$v"; echo "$k=$v" >> "$GITHUB_ENV"
+            case "$k" in *_PORT|DEPLOY_PATH) ;; *) [ -n "$v" ] && echo "::add-mask::$v" ;; esac
+            # TARGET_* is the old name of DEPLOY_*
+            k="${k/#TARGET_/DEPLOY_}"
+            echo "$k=$v" >> "$GITHUB_ENV"
           done < "$d/deploy.env"
 
-      - name: SSH key and pinned host keys
-        env:
-          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Install sshpass
         run: |
-          d="$RUNNER_TEMP/deploy"
-          install -d -m 700 ~/.ssh
-          cp "$d/known_hosts" ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
-          eval "$(ssh-agent -s)" > /dev/null
-          # the key: the DEPLOY_SSH_KEY block inside ENV_PRODUCTION, else a separate DEPLOY_SSH_KEY secret
-          if [ ! -s "$d/ssh_key" ] && [ -n "$SSH_KEY" ]; then printf '%s\n' "$SSH_KEY" > "$d/ssh_key"; fi
-          [ -s "$d/ssh_key" ] || { echo "::error::No SSH key: add a DEPLOY_SSH_KEY block to ENV_PRODUCTION, or a separate DEPLOY_SSH_KEY secret"; exit 1; }
-          ssh-add "$d/ssh_key" 2> /dev/null || { echo "::error::The SSH key (DEPLOY_SSH_KEY) is not a valid private key"; exit 1; }
-          rm -f "$d/ssh_key"
-          { echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK"; echo "SSH_AGENT_PID=$SSH_AGENT_PID"; } >> "$GITHUB_ENV"
-
-      # The old TARGET_* names are still accepted; DEPLOY_* wins when both are set
-      - name: Connection settings
-        run: |
-          {
-            echo "DEPLOY_HOST=${DEPLOY_HOST:-${TARGET_HOST:-}}"
-            echo "DEPLOY_USER=${DEPLOY_USER:-${TARGET_USER:-}}"
-            echo "DEPLOY_PORT=${DEPLOY_PORT:-${TARGET_PORT:-22}}"
-          } >> "$GITHUB_ENV"
-
-      # A fast, clear failure naming the hop that does not answer, before anything changes on the server
-      - name: Check the SSH path (runner -> jump host -> target)
-        run: |
-          opts=(-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=yes)
-          if [ -z "${JUMP_HOST:-}" ]; then
-            ssh "${opts[@]}" -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" true \
-              || { echo "::error::Cannot reach ${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_PORT}"; exit 1; }
-            echo "target: ok"; exit 0
-          fi
-          ssh "${opts[@]}" -p "${JUMP_PORT:-22}" "${JUMP_USER}@${JUMP_HOST}" true \
-            || { echo "::error::Login 1 failed: ${JUMP_USER}@${JUMP_HOST}:${JUMP_PORT:-22} (deploy key not in the jump host's authorized_keys, or its host key missing from KNOWN_HOSTS)"; exit 1; }
-          echo "login 1 (jump host): ok"
-          if [ "${JUMP_MODE:-nested}" = proxy ]; then
-            ssh "${opts[@]}" -J "${JUMP_USER}@${JUMP_HOST}:${JUMP_PORT:-22}" -p "$DEPLOY_PORT" "${DEPLOY_USER}@${DEPLOY_HOST}" true \
-              || { echo "::error::Login 2 failed: ${DEPLOY_USER}@${DEPLOY_HOST} through the jump host (deploy key not authorised on the target)"; exit 1; }
-          else
-            ssh "${opts[@]}" -p "${JUMP_PORT:-22}" "${JUMP_USER}@${JUMP_HOST}" \
-              "ssh -o BatchMode=yes -o ConnectTimeout=15 -p $DEPLOY_PORT ${DEPLOY_USER}@${DEPLOY_HOST} true" \
-              || { echo "::error::Login 2 failed: from the jump host, ssh ${DEPLOY_USER}@${DEPLOY_HOST}:${DEPLOY_PORT} (the jump host's own key is not authorised on the target, or the target's host key is not in the jump host's known_hosts)"; exit 1; }
-          fi
-          echo "login 2 (target from the jump host): ok"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq sshpass
 
       # Pin the version: the compose file pulls :latest; a tag deploy pulls exactly the images built for that tag
       - name: Pin the image version
@@ -129,6 +92,7 @@ jobs:
           sed -i -E "s#(image: ghcr\.io/[^ ]+/certabot2\.0/[a-z]+):latest#\1:${TAG}#" docker-compose.yml
           grep -n "image: ghcr" docker-compose.yml
 
+      # Login 1, login 2, then pull and run the images on the server
       - name: Deploy
         env:
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH || env.DEPLOY_PATH || 'certabot2.0' }}
@@ -136,10 +100,9 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           ENV_FILE: ${{ runner.temp }}/deploy/app.env
+          KNOWN_HOSTS: ${{ runner.temp }}/deploy/known_hosts
         run: ./deploy.sh
 
       - name: Remove deploy files
         if: always()
-        run: |
-          rm -rf "$RUNNER_TEMP/deploy"
-          if [ -n "${SSH_AGENT_PID:-}" ]; then kill "$SSH_AGENT_PID" 2> /dev/null || true; fi
+        run: rm -rf "$RUNNER_TEMP/deploy"

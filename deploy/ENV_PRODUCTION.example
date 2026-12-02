@@ -1,39 +1,35 @@
 # The whole content of this file is ONE GitHub secret: ENV_PRODUCTION.
 # Copy it outside the repo, fill in the values, then paste everything into
-#   GitHub > Settings > Secrets and variables > Actions > New repository secret
+#   GitHub > Settings > Environments > production > Add secret   (or Settings > Secrets and variables > Actions)
 #   Name: ENV_PRODUCTION     Secret: <the whole file>
-# The deploy job splits it: the server address and SSH key stay on the GitHub runner, and only the app
-# settings (everything else) are written to the server as its .env.
+# The deploy job splits it: the logins below stay on the GitHub runner, and only the app settings
+# (everything else) are written to the server as its .env.
 
 # ---------------------------------------------------------------------------------------------------------------
-# 1. Where to deploy (used by the GitHub runner, not sent to the server)
+# 1. Where to deploy: two SSH logins with passwords (used by the GitHub runner, not sent to the server)
 # ---------------------------------------------------------------------------------------------------------------
-# The jump host (bastion): login 1, from GitHub. Leave the three JUMP_ lines out when the server is reachable directly.
+# Login 1: the jump host, reachable from the internet. Leave the JUMP_ lines out when the server is reachable directly.
 JUMP_HOST=
 JUMP_USER=
+JUMP_PASSWORD=
 JUMP_PORT=22
-# The server: login 2, run ON the jump host with the jump host's own SSH key (like typing ssh twice by hand)
+# Login 2: the server, reached through the jump host
 DEPLOY_HOST=
 DEPLOY_USER=
+DEPLOY_PASSWORD=
 DEPLOY_PORT=22
+# Folder on the server for docker-compose.yml and .env (relative = under the user's home)
 DEPLOY_PATH=certabot2.0
-# JUMP_MODE=proxy   one tunnelled connection (ssh -J) instead: then the key below must be authorised on the server too
 
-# The private deploy key, pasted as it is (all its lines), right after "DEPLOY_SSH_KEY=".
-# Create one with:  ssh-keygen -t ed25519 -f ~/.ssh/certabot2_deploy -N ""
-# and add the .pub to the JUMP HOST's ~/.ssh/authorized_keys (the server trusts the jump host's own key).
-DEPLOY_SSH_KEY=-----BEGIN OPENSSH PRIVATE KEY-----
-paste the lines of the key here
------END OPENSSH PRIVATE KEY-----
-
-# The host key of the jump host, from:  ssh-keyscan -p 22 <jump host>   (the server's is checked by the jump host)
-KNOWN_HOSTS_BEGIN
-paste the ssh-keyscan lines here
-KNOWN_HOSTS_END
+# Optional: pin the host keys, from  ssh-keyscan -p 22 <host>  (a host not listed is trusted on first connection)
+# KNOWN_HOSTS_BEGIN
+# paste the ssh-keyscan lines here
+# KNOWN_HOSTS_END
 
 # ---------------------------------------------------------------------------------------------------------------
 # 2. App settings: written to the server as .env (the same keys as .env.example)
 # ---------------------------------------------------------------------------------------------------------------
+# DATABASE_URL and SILO_ENDPOINT are set by docker-compose.yml inside the containers; the values here are ignored.
 POSTGRES_PASSWORD=
 SILO_USER=certabot
 SILO_PASSWORD=
