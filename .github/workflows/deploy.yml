@@ -7,9 +7,10 @@ name: Deploy
 #   a tag v* is built by "CI/CD Pipeline"  -> deploys that tag once its build has succeeded
 #   manual run (Actions > Deploy > Run workflow) -> deploys `latest`, or the version typed in
 #
-# Configuration is ONE secret, ENV_PRODUCTION (layout: deploy/ENV_PRODUCTION.example): the jump host and server
-# logins plus the app's .env. It is split on the runner; the logins stay on the runner, only the app's .env is
-# written to the server.
+# Configuration: one GitHub secret per setting (Settings > Secrets and variables > Actions).
+#   JUMP_HOST JUMP_USER JUMP_PASSWORD JUMP_PORT              login 1, stays on the runner
+#   DEPLOY_HOST DEPLOY_USER DEPLOY_PASSWORD DEPLOY_PORT DEPLOY_PATH   login 2, stays on the runner
+#   every other secret (ANTHROPIC_API_KEY, KG_*, ...)        one line of the .env written to the server
 on:
   workflow_run:
     workflows: ["CI/CD Pipeline"]
@@ -58,50 +59,23 @@ jobs:
           echo "tag=$v" >> "$GITHUB_OUTPUT"
           echo "Deploying images tagged: $v"
 
-      - name: Split ENV_PRODUCTION
+      # Every secret is one setting. The SSH logins (JUMP_*, DEPLOY_*) stay on the runner; every other secret
+      # becomes one KEY=value line of the .env written to the server. A new app setting is just a new secret.
+      - name: Build the server's .env from the secrets
         env:
-          ENV_PRODUCTION: ${{ secrets.ENV_PRODUCTION }}
+          SECRETS: ${{ toJSON(secrets) }}
         run: |
           umask 077
           d="$RUNNER_TEMP/deploy"; mkdir -p "$d"
-          [ -n "$ENV_PRODUCTION" ] || { echo "::error::Add the ENV_PRODUCTION secret (layout: deploy/ENV_PRODUCTION.example)"; exit 1; }
-          printf '%s\n' "$ENV_PRODUCTION" > "$d/all.env"
-          scripts/split_env_production.sh "$d/all.env" "$d"
-          rm -f "$d/all.env"
-          # connection settings for the next steps; passwords and addresses masked in the log
-          while IFS= read -r line; do
-            k="${line%%=*}"; v="${line#*=}"
-            [ -n "$k" ] || continue
-            case "$k" in *_PORT|DEPLOY_PATH) ;; *) [ -n "$v" ] && echo "::add-mask::$v" ;; esac
-            # TARGET_* is the old name of DEPLOY_*
-            k="${k/#TARGET_/DEPLOY_}"
-            echo "$k=$v" >> "$GITHUB_ENV"
-          done < "$d/deploy.env"
-
-      # App settings kept as separate secrets: each one that is set replaces the same key from ENV_PRODUCTION
-      - name: Add the separate app secrets
-        env:
-          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          KG_AUTO_APPROVE: ${{ secrets.KG_AUTO_APPROVE }}
-          DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          SILO_ENDPOINT: ${{ secrets.SILO_ENDPOINT }}
-          SILO_USER: ${{ secrets.SILO_USER }}
-          SILO_PASSWORD: ${{ secrets.SILO_PASSWORD }}
-          SILO_BUCKET: ${{ secrets.SILO_BUCKET }}
-          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
-          DB_PORT: ${{ secrets.DB_PORT }}
-        run: |
-          f="$RUNNER_TEMP/deploy/app.env"
-          for k in ANTHROPIC_BASE_URL ANTHROPIC_API_KEY KG_AUTO_APPROVE DATABASE_URL SILO_ENDPOINT \
-                   SILO_USER SILO_PASSWORD SILO_BUCKET POSTGRES_PASSWORD DB_PORT; do
-            v="${!k:-}"
-            [ -n "$v" ] || continue
-            grep -v "^${k}=" "$f" > "$f.tmp" || true
-            printf '%s=%s\n' "$k" "$v" >> "$f.tmp"
-            mv "$f.tmp" "$f"
-            echo "$k: from its own secret"
+          printf '%s' "$SECRETS" | jq -r '
+            to_entries[]
+            | select(.key != "github_token" and (.key | test("^(JUMP|DEPLOY|TARGET)_") | not))
+            | select(.value | test("\n") | not)
+            | "\(.key)=\(.value)"' | sort > "$d/app.env"
+          for k in POSTGRES_PASSWORD SILO_USER SILO_PASSWORD ANTHROPIC_API_KEY; do
+            grep -q "^${k}=." "$d/app.env" || { echo "::error::Add the secret $k"; exit 1; }
           done
+          echo "app settings: $(wc -l < "$d/app.env" | tr -d ' ') ($(cut -d= -f1 "$d/app.env" | tr '\n' ' '))"
 
       - name: Install sshpass
         run: |
@@ -120,12 +94,19 @@ jobs:
       # Login 1, login 2, then pull and run the images on the server
       - name: Deploy
         env:
-          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || env.DEPLOY_PATH || 'certabot2.0' }}
+          JUMP_HOST: ${{ secrets.JUMP_HOST }}
+          JUMP_USER: ${{ secrets.JUMP_USER }}
+          JUMP_PASSWORD: ${{ secrets.JUMP_PASSWORD }}
+          JUMP_PORT: ${{ secrets.JUMP_PORT || '22' }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_PASSWORD: ${{ secrets.DEPLOY_PASSWORD }}
+          DEPLOY_PORT: ${{ secrets.DEPLOY_PORT || '22' }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || vars.DEPLOY_PATH || 'certabot2.0' }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           ENV_FILE: ${{ runner.temp }}/deploy/app.env
-          KNOWN_HOSTS: ${{ runner.temp }}/deploy/known_hosts
         run: ./deploy.sh
 
       - name: Remove deploy files
