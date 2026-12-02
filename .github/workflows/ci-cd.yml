@@ -1,9 +1,10 @@
 name: CI/CD Pipeline
 
 #   push to main   -> test, build and push the images to GHCR (tag `latest`)
-#   push a tag v*  -> build and push the images from that tag (`latest` + `<tag>`); no tests (main tested them)
+#   push a tag v*  -> build and push the images from that tag (`latest` + `<tag>`), then deploy them to the
+#                     server (job named after the tag); no tests (main tested them)
 #   manual run     -> test, build and push the images to GHCR (tag `latest`)
-# Deployment runs directly on the server (`docker compose pull && docker compose up -d --remove-orphans`).
+# The deploy itself is .github/workflows/deploy.yml, which can also be run by hand.
 on:
   push:
     branches: [main]
@@ -120,3 +121,18 @@ jobs:
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  # ===========================================================================================================
+  # 3. Deploy: a tag push deploys the images just built for it (the job shows as "Deploy / <tag>")
+  # ===========================================================================================================
+  deploy:
+    name: Deploy
+    needs: build
+    if: ${{ !cancelled() && !failure() && startsWith(github.ref, 'refs/tags/v') }}
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/deploy.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets: inherit

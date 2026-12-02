@@ -4,17 +4,21 @@ name: Deploy
 #   GitHub runner -> JUMP_USER@JUMP_HOST (login 1) -> DEPLOY_USER@DEPLOY_HOST (login 2)
 # then, on the server: docker compose pull, migrations, docker compose up -d, wait for healthy (deploy.sh).
 #
-#   a tag v* is built by "CI/CD Pipeline"  -> deploys that tag once its build has succeeded
+#   push a tag v*  -> "CI/CD Pipeline" builds the images, then calls this workflow in the same run
 #   manual run (Actions > Deploy > Run workflow) -> deploys `latest`, or the version typed in
+# The deploy job is named after the version it deploys (v0.0.4, or latest).
 #
 # Configuration: one GitHub secret per setting (Settings > Secrets and variables > Actions).
 #   JUMP_HOST JUMP_USER JUMP_PASSWORD JUMP_PORT              login 1, stays on the runner
 #   DEPLOY_HOST DEPLOY_USER DEPLOY_PASSWORD DEPLOY_PORT DEPLOY_PATH   login 2, stays on the runner
 #   every other secret (ANTHROPIC_API_KEY, KG_*, ...)        one line of the .env written to the server
 on:
-  workflow_run:
-    workflows: ["CI/CD Pipeline"]
-    types: [completed]
+  workflow_call:
+    inputs:
+      version:
+        description: "Image tag to deploy (the git tag that was built)"
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       version:
@@ -22,40 +26,29 @@ on:
         required: false
         default: ""
 
-# One deployment at a time; a new one waits instead of cancelling the one in progress
-concurrency:
-  group: certabot2.0-deploy
-  cancel-in-progress: false
-
 jobs:
   deploy:
-    name: Deploy to Production Server
-    # workflow_run fires for every CI/CD run: deploy only a successful build of a v* tag
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       startsWith(github.event.workflow_run.head_branch, 'v'))
+    name: ${{ inputs.version || 'latest' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: production
+    # One deployment at a time; a new one waits instead of cancelling the one in progress
+    concurrency:
+      group: certabot2.0-deploy
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: read
     steps:
-      # the compose file and deploy.sh of the commit that was built (the tag), not of main
+      # the compose file and deploy.sh of the commit that was built (the tag)
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Version to deploy
         id: version
         env:
-          RUN_TAG: ${{ github.event.workflow_run.head_branch }}
           INPUT: ${{ inputs.version }}
         run: |
-          v="${INPUT:-${RUN_TAG:-latest}}"
-          [ "${{ github.event_name }}" = workflow_dispatch ] && [ -z "$INPUT" ] && v=latest
+          v="${INPUT:-latest}"
           echo "tag=$v" >> "$GITHUB_OUTPUT"
           echo "Deploying images tagged: $v"
 
@@ -105,7 +98,7 @@ jobs:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || vars.DEPLOY_PATH || 'certabot2.0' }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          GITHUB_SHA: ${{ github.sha }}
           ENV_FILE: ${{ runner.temp }}/deploy/app.env
         run: ./deploy.sh
 
