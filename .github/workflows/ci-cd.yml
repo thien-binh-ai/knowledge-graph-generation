@@ -1,14 +1,13 @@
 name: CI/CD Pipeline
 
-# Same flow as certabot-app's ci-cd.yml:
 #   push to main          -> test, build and push the images to GHCR (tag `latest`)
-#   release published     -> test, build, push, then deploy
+#   push a tag v*         -> build and push the images from that tag, then deploy; no tests (main tested them)
 #   manual run            -> test, build, push; deploy when the "deploy" box is ticked
+# A release created on GitHub pushes its tag, so it deploys through the tag push.
 on:
   push:
     branches: [main]
-  release:
-    types: [published]
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       deploy:
@@ -28,6 +27,8 @@ jobs:
   # ===========================================================================================================
   test:
     name: Test & Validate (CI)
+    # a tag deploys code main already tested: no second test run
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -74,6 +75,8 @@ jobs:
   build:
     name: Build & Push ${{ matrix.service }} (CD)
     needs: test
+    # on a tag push test is skipped; build still runs (a skipped `needs` would otherwise skip it too)
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -114,7 +117,10 @@ jobs:
           build-args: |
             EXTRAS=${{ matrix.extras }}
           push: true
-          tags: ${{ steps.image.outputs.prefix }}/${{ matrix.service }}:latest
+          # `latest` is what the server pulls; a tag push also stamps the version (v1.2.0) for tracing and rollback
+          tags: |
+            ${{ steps.image.outputs.prefix }}/${{ matrix.service }}:latest
+            ${{ startsWith(github.ref, 'refs/tags/') && format('{0}/{1}:{2}', steps.image.outputs.prefix, matrix.service, github.ref_name) || '' }}
           # links the package to this repository, so GITHUB_TOKEN can push to it (its name is not the repo's)
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
@@ -127,7 +133,7 @@ jobs:
   deploy:
     name: Deploy to Production Server
     needs: build
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.deploy == true)
+    if: ${{ !cancelled() && !failure() && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.deploy == true)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
