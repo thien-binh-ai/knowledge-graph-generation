@@ -51,12 +51,19 @@ jobs:
           echo "prefix=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/certabot2.0" >> "$GITHUB_OUTPUT"
           echo "Deploying images tagged: $v"
 
-      - uses: docker/login-action@v4
+      # ghcr.io sometimes drops the connection (`Get "https://ghcr.io/v2/": EOF`): retry before failing the job
+      - name: Log in to ghcr.io (with retries)
         if: github.event_name == 'push'
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin && exit 0
+            echo "::warning::docker login ghcr.io failed (try $i of 6), retrying in $((i * 10))s"
+            sleep $((i * 10))
+          done
+          echo "::error::Cannot log in to ghcr.io after 6 tries: check https://www.githubstatus.com"
+          exit 1
 
       # No rebuild: the tag points at a commit main already built. Waits for that build when the tag was
       # pushed right after the merge, then adds the version tag to the same images (a registry-side copy).
