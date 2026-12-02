@@ -1,4 +1,27 @@
-.venv
-__pycache__
-*.md
+.git
+.github
 .env
+.env.*
+.venv
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+.import_linter_cache
+.run
+.agent
+.DS_Store
+*.md
+# the agent harness reads its skills from src/kg/harness/agent_skills/**/SKILL.md at runtime
+!src/kg/**/*.md
+*.log
+tests
+docs
+reports
+backups
+eval
+samples
+scripts
+plans
+Claude outputs
+src/frontend
