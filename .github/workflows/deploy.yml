@@ -4,21 +4,18 @@ name: Deploy
 #   GitHub runner -> JUMP_USER@JUMP_HOST (login 1) -> DEPLOY_USER@DEPLOY_HOST (login 2)
 # then, on the server: docker compose pull, migrations, docker compose up -d, wait for healthy (deploy.sh).
 #
-#   push a tag v*  -> "CI/CD Pipeline" builds the images, then calls this workflow in the same run
+#   push a tag v*  -> deploys that tag: no build. The images main built for the tagged commit (`sha-<commit>`)
+#                     get the version tag (v0.0.6), and the server pulls them. The run and the job are named v0.0.6.
 #   manual run (Actions > Deploy > Run workflow) -> deploys `latest`, or the version typed in
-# The deploy job is named after the version it deploys (v0.0.4, or latest).
 #
 # Configuration: one GitHub secret per setting (Settings > Secrets and variables > Actions).
 #   JUMP_HOST JUMP_USER JUMP_PASSWORD JUMP_PORT              login 1, stays on the runner
 #   DEPLOY_HOST DEPLOY_USER DEPLOY_PASSWORD DEPLOY_PORT DEPLOY_PATH   login 2, stays on the runner
 #   every other secret (ANTHROPIC_API_KEY, KG_*, ...)        one line of the .env written to the server
+run-name: ${{ github.event_name == 'push' && github.ref_name || inputs.version || 'latest' }}
 on:
-  workflow_call:
-    inputs:
-      version:
-        description: "Image tag to deploy (the git tag that was built)"
-        required: true
-        type: string
+  push:
+    tags: ["v*"]
   workflow_dispatch:
     inputs:
       version:
@@ -26,21 +23,22 @@ on:
         required: false
         default: ""
 
+# One deployment at a time; a new one waits instead of cancelling the one in progress
+concurrency:
+  group: certabot2.0-deploy
+  cancel-in-progress: false
+
 jobs:
   deploy:
-    name: ${{ inputs.version || 'latest' }}
+    name: ${{ github.event_name == 'push' && github.ref_name || inputs.version || 'latest' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment: production
-    # One deployment at a time; a new one waits instead of cancelling the one in progress
-    concurrency:
-      group: certabot2.0-deploy
-      cancel-in-progress: false
     permissions:
       contents: read
-      packages: read
+      packages: write  # a tag deploy adds the version tag to the images already on GHCR
     steps:
-      # the compose file and deploy.sh of the commit that was built (the tag)
+      # the compose file and deploy.sh of the tagged commit
       - uses: actions/checkout@v7
 
       - name: Version to deploy
@@ -48,9 +46,37 @@ jobs:
         env:
           INPUT: ${{ inputs.version }}
         run: |
-          v="${INPUT:-latest}"
+          if [ "${{ github.event_name }}" = push ]; then v="$GITHUB_REF_NAME"; else v="${INPUT:-latest}"; fi
           echo "tag=$v" >> "$GITHUB_OUTPUT"
+          echo "prefix=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/certabot2.0" >> "$GITHUB_OUTPUT"
           echo "Deploying images tagged: $v"
+
+      - uses: docker/login-action@v4
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # No rebuild: the tag points at a commit main already built. Waits for that build when the tag was
+      # pushed right after the merge, then adds the version tag to the same images (a registry-side copy).
+      - name: Tag the images built for this commit
+        if: github.event_name == 'push'
+        env:
+          PREFIX: ${{ steps.version.outputs.prefix }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          for svc in api worker frontend; do
+            src="$PREFIX/$svc:sha-$GITHUB_SHA"
+            for i in $(seq 1 60); do
+              docker buildx imagetools inspect "$src" > /dev/null 2>&1 && break
+              [ "$i" -eq 60 ] && { echo "::error::No image $src after 30 min: the CI/CD Pipeline run on main for $GITHUB_SHA failed, or the tag is on a commit main never built"; exit 1; }
+              [ "$i" -eq 1 ] && echo "waiting for the main build of $GITHUB_SHA ($svc)"
+              sleep 30
+            done
+            docker buildx imagetools create -t "$PREFIX/$svc:$TAG" "$src"
+            echo "$svc: $src -> $TAG"
+          done
 
       # Every secret is one setting. The SSH logins (JUMP_*, DEPLOY_*) stay on the runner; every other secret
       # becomes one KEY=value line of the .env written to the server. A new app setting is just a new secret.
