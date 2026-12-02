@@ -4,10 +4,11 @@
 # Usage: scripts/split_env_production.sh <env file> <output dir>
 #
 # The env file holds everything, as KEY=value lines, plus two multi-line blocks:
-#   DEPLOY_SSH_KEY: the private key, from its -----BEGIN line to its -----END line
+#   DEPLOY_SSH_KEY: the private key, from its -----BEGIN line to its -----END line (optional: the workflow
+#                   can take the key from a separate DEPLOY_SSH_KEY secret instead)
 #   DEPLOY_KNOWN_HOSTS: the host key lines, between KNOWN_HOSTS_BEGIN and KNOWN_HOSTS_END
 # Writes to <output dir>:
-#   ssh_key       the private key
+#   ssh_key       the private key (empty when ENV_PRODUCTION has no key block)
 #   known_hosts   the host keys
 #   deploy.env    the connection settings (DEPLOY_HOST/USER/PORT/PATH, JUMP_*; TARGET_* also accepted)
 #   app.env       every other line: the .env the app reads on the server
@@ -52,8 +53,7 @@ while IFS= read -r line || [ -n "$line" ]; do
 done < "$src"
 
 [ "$mode" = app ] || { echo "split_env_production: an unterminated block ($mode): close it with -----END...----- or KNOWN_HOSTS_END" >&2; exit 1; }
-[ -s "$out/ssh_key" ] || { echo "split_env_production: no DEPLOY_SSH_KEY block found" >&2; exit 1; }
 [ -s "$out/known_hosts" ] || { echo "split_env_production: no host keys between KNOWN_HOSTS_BEGIN and KNOWN_HOSTS_END" >&2; exit 1; }
 grep -qE "^(DEPLOY|TARGET)_HOST=." "$out/deploy.env" || { echo "split_env_production: DEPLOY_HOST is not set" >&2; exit 1; }
 grep -qE "^(DEPLOY|TARGET)_USER=." "$out/deploy.env" || { echo "split_env_production: DEPLOY_USER is not set" >&2; exit 1; }
-echo "split_env_production: key $(wc -l < "$out/ssh_key" | tr -d ' ') lines, $(wc -l < "$out/known_hosts" | tr -d ' ') host keys, $(wc -l < "$out/deploy.env" | tr -d ' ') connection settings, $(grep -c "=" "$out/app.env" || true) app settings"
+echo "split_env_production: key $([ -s "$out/ssh_key" ] && echo "$(wc -l < "$out/ssh_key" | tr -d ' ') lines" || echo "not in ENV_PRODUCTION"), $(wc -l < "$out/known_hosts" | tr -d ' ') host keys, $(wc -l < "$out/deploy.env" | tr -d ' ') connection settings, $(grep -c "=" "$out/app.env" || true) app settings"

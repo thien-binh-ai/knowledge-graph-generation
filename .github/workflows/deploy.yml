@@ -75,12 +75,17 @@ jobs:
           done < "$d/deploy.env"
 
       - name: SSH key and pinned host keys
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
           d="$RUNNER_TEMP/deploy"
           install -d -m 700 ~/.ssh
           cp "$d/known_hosts" ~/.ssh/known_hosts && chmod 600 ~/.ssh/known_hosts
           eval "$(ssh-agent -s)" > /dev/null
-          ssh-add "$d/ssh_key" 2> /dev/null || { echo "::error::The DEPLOY_SSH_KEY block in ENV_PRODUCTION is not a valid private key"; exit 1; }
+          # the key: the DEPLOY_SSH_KEY block inside ENV_PRODUCTION, else a separate DEPLOY_SSH_KEY secret
+          if [ ! -s "$d/ssh_key" ] && [ -n "$SSH_KEY" ]; then printf '%s\n' "$SSH_KEY" > "$d/ssh_key"; fi
+          [ -s "$d/ssh_key" ] || { echo "::error::No SSH key: add a DEPLOY_SSH_KEY block to ENV_PRODUCTION, or a separate DEPLOY_SSH_KEY secret"; exit 1; }
+          ssh-add "$d/ssh_key" 2> /dev/null || { echo "::error::The SSH key (DEPLOY_SSH_KEY) is not a valid private key"; exit 1; }
           rm -f "$d/ssh_key"
           { echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK"; echo "SSH_AGENT_PID=$SSH_AGENT_PID"; } >> "$GITHUB_ENV"
 
