@@ -135,39 +135,53 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: webfactory/ssh-agent@v0.10.0
-        with:
-          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
-
-      - name: Trust the jump host and target host keys
-        env:
-          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-        run: |
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-
-      - name: Write production env file
+      # Everything the deploy needs is one secret, ENV_PRODUCTION: the app's .env plus the server address, the SSH
+      # key and the host keys (layout: deploy/ENV_PRODUCTION.example). It is split on the runner; only the app's part is
+      # sent to the server. Separate secrets (TARGET_HOST, DEPLOY_SSH_KEY, ...) still work and win when set.
+      - name: Split ENV_PRODUCTION
         env:
           ENV_PRODUCTION: ${{ secrets.ENV_PRODUCTION }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           umask 077
-          printf '%s\n' "$ENV_PRODUCTION" > "$RUNNER_TEMP/env.production"
+          d="$RUNNER_TEMP/deploy"; mkdir -p "$d"
+          [ -n "$ENV_PRODUCTION" ] || { echo "::error::Add the ENV_PRODUCTION secret (layout: deploy/ENV_PRODUCTION.example)"; exit 1; }
+          printf '%s\n' "$ENV_PRODUCTION" > "$d/all.env"
+          if [ -n "$SSH_KEY" ] && ! grep -q -- "-----BEGIN" "$d/all.env"; then printf '%s\n' "$SSH_KEY" >> "$d/all.env"; fi
+          if [ -n "$KNOWN_HOSTS" ] && ! grep -q "^KNOWN_HOSTS_BEGIN" "$d/all.env"; then
+            printf 'KNOWN_HOSTS_BEGIN\n%s\nKNOWN_HOSTS_END\n' "$KNOWN_HOSTS" >> "$d/all.env"
+          fi
+          scripts/split_env_production.sh "$d/all.env" "$d"
+          rm -f "$d/all.env"
+          install -d -m 700 ~/.ssh
+          cp "$d/known_hosts" ~/.ssh/known_hosts
+          eval "$(ssh-agent -s)" > /dev/null
+          ssh-add "$d/ssh_key" 2> /dev/null || { echo "::error::The DEPLOY_SSH_KEY block in ENV_PRODUCTION is not a valid private key"; exit 1; }
+          rm -f "$d/ssh_key"
+          { echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK"; echo "SSH_AGENT_PID=$SSH_AGENT_PID"; } >> "$GITHUB_ENV"
+          # connection settings for the deploy step, masked in the log
+          while IFS='=' read -r k v; do
+            [ -n "$k" ] || continue
+            echo "::add-mask::$v"; echo "ENVPROD_$k=$v" >> "$GITHUB_ENV"
+          done < "$d/deploy.env"
 
       - name: Deploy
         env:
-          JUMP_HOST: ${{ secrets.JUMP_HOST }}
-          JUMP_USER: ${{ secrets.JUMP_USER }}
-          JUMP_PORT: ${{ secrets.JUMP_PORT || '22' }}
-          DEPLOY_HOST: ${{ secrets.TARGET_HOST }}
-          DEPLOY_USER: ${{ secrets.TARGET_USER }}
-          DEPLOY_PORT: ${{ secrets.TARGET_PORT || '22' }}
-          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || 'certabot2.0' }}
+          JUMP_HOST: ${{ secrets.JUMP_HOST || env.ENVPROD_JUMP_HOST }}
+          JUMP_USER: ${{ secrets.JUMP_USER || env.ENVPROD_JUMP_USER }}
+          JUMP_PORT: ${{ secrets.JUMP_PORT || env.ENVPROD_JUMP_PORT || '22' }}
+          DEPLOY_HOST: ${{ secrets.TARGET_HOST || env.ENVPROD_TARGET_HOST }}
+          DEPLOY_USER: ${{ secrets.TARGET_USER || env.ENVPROD_TARGET_USER }}
+          DEPLOY_PORT: ${{ secrets.TARGET_PORT || env.ENVPROD_TARGET_PORT || '22' }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || env.ENVPROD_DEPLOY_PATH || 'certabot2.0' }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          ENV_FILE: ${{ runner.temp }}/env.production
+          ENV_FILE: ${{ runner.temp }}/deploy/app.env
         run: ./deploy.sh
 
-      - name: Remove env file
+      - name: Remove deploy files
         if: always()
-        run: rm -f "$RUNNER_TEMP/env.production"
+        run: |
+          rm -rf "$RUNNER_TEMP/deploy"
+          if [ -n "${SSH_AGENT_PID:-}" ]; then kill "$SSH_AGENT_PID" 2> /dev/null || true; fi
