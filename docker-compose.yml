@@ -5,6 +5,10 @@
 # Ports: only the web UI is published on all interfaces. db and silo are published on 127.0.0.1 only, so
 # `./dev.sh` (native API/worker on the host) can still reach them; nothing outside the machine can.
 
+# Fixed project name: containers, volumes and the network are prefixed "kg", so this stack can share a
+# server with other compose projects (for example certabot) without name clashes.
+name: kg
+
 x-app: &app
   env_file: [{path: .env, required: false}]
   restart: unless-stopped
@@ -31,7 +35,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${SILO_USER:?set SILO_USER in .env}
       MINIO_ROOT_PASSWORD: ${SILO_PASSWORD:?set SILO_PASSWORD in .env}
-    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    ports: ["127.0.0.1:${SILO_PORT:-9000}:9000", "127.0.0.1:${SILO_CONSOLE_PORT:-9001}:9001"]
     volumes: ["silo:/data"]
     healthcheck:
       test: ["CMD-SHELL", "MC_HOST_h=http://127.0.0.1:9000 mc ready h"]

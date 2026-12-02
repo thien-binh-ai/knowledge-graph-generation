@@ -1,0 +1,169 @@
+name: CI/CD Pipeline
+
+# Same flow as certabot-app's ci-cd.yml:
+#   push to main          -> test, build and push the images to GHCR (tag `latest`)
+#   release published     -> test, build, push, then deploy
+#   manual run            -> test, build, push; deploy when the "deploy" box is ticked
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Deploy to the server after the build
+        required: false
+        default: false
+        type: boolean
+
+# One run at a time; a new run waits instead of cancelling the one in progress
+concurrency:
+  group: kg-ci-cd
+  cancel-in-progress: false
+
+jobs:
+  # ===========================================================================================================
+  # 1. CI: unit tests, layer contracts, migrations against a real pgvector database
+  # ===========================================================================================================
+  test:
+    name: Test & Validate (CI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16
+        env:
+          POSTGRES_USER: kg
+          POSTGRES_PASSWORD: kg
+          POSTGRES_DB: kg_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U kg -d kg_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Install dependencies (locked)
+        run: uv sync --frozen
+
+      - name: Architecture contracts
+        run: uv run --frozen lint-imports
+
+      - name: Unit tests
+        run: uv run --frozen pytest tests/unit -q
+
+      - name: Migrations apply on an empty database
+        env:
+          DATABASE_URL: postgresql+psycopg://kg:kg@localhost:5432/kg_ci
+        run: uv run --frozen alembic upgrade head
+
+  # ===========================================================================================================
+  # 2. CD: build and push one image per service to GHCR (tag `latest` only)
+  # ===========================================================================================================
+  build:
+    name: Build & Push ${{ matrix.service }} (CD)
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - service: api
+            context: .
+            extras: ""
+          - service: worker
+            context: .
+            extras: ml
+          - service: frontend
+            context: src/frontend
+            extras: ""
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Lowercase image prefix
+        id: image
+        run: echo "prefix=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          build-args: |
+            EXTRAS=${{ matrix.extras }}
+          push: true
+          tags: ${{ steps.image.outputs.prefix }}/${{ matrix.service }}:latest
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  # ===========================================================================================================
+  # 3. CD: deploy over SSH through the jump host (key auth, pinned host keys), docker compose on the target
+  # ===========================================================================================================
+  deploy:
+    name: Deploy to Production Server
+    needs: build
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.deploy == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: webfactory/ssh-agent@v0.10.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+
+      - name: Trust the jump host and target host keys
+        env:
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: Write production env file
+        env:
+          ENV_PRODUCTION: ${{ secrets.ENV_PRODUCTION }}
+        run: |
+          umask 077
+          printf '%s\n' "$ENV_PRODUCTION" > "$RUNNER_TEMP/env.production"
+
+      - name: Deploy
+        env:
+          JUMP_HOST: ${{ secrets.JUMP_HOST }}
+          JUMP_USER: ${{ secrets.JUMP_USER }}
+          JUMP_PORT: ${{ secrets.JUMP_PORT || '22' }}
+          DEPLOY_HOST: ${{ secrets.TARGET_HOST }}
+          DEPLOY_USER: ${{ secrets.TARGET_USER }}
+          DEPLOY_PORT: ${{ secrets.TARGET_PORT || '22' }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH || 'kg' }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ENV_FILE: ${{ runner.temp }}/env.production
+        run: ./deploy.sh
+
+      - name: Remove env file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/env.production"

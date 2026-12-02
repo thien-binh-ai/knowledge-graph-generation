@@ -3,7 +3,8 @@
 #
 # Usage: ./deploy.sh            (no arguments)
 # Reads from the environment:
-#   DEPLOY_HOST, DEPLOY_USER, DEPLOY_PATH   where to deploy
+#   DEPLOY_HOST, DEPLOY_USER, DEPLOY_PATH   where to deploy (DEPLOY_PORT, default 22)
+#   JUMP_HOST, JUMP_USER, JUMP_PORT         optional jump host / bastion in front of the target
 #   GHCR_USER, GHCR_TOKEN                   registry login (token with read:packages)
 #   ENV_FILE                                production env file (default .env.production)
 #   HEALTH_TIMEOUT                          seconds to wait for healthy services (default 900;
@@ -37,7 +38,16 @@ unset val
 [ ${#empty[@]} -eq 0 ] || fail "empty required values in $ENV_FILE: ${empty[*]}"
 
 TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
-SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15 "$TARGET")
+SSH=(ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3
+     -p "${DEPLOY_PORT:-22}")
+# Optional 2-hop path (same as certabot): GitHub runner -> jump host -> target. Both host keys must be in
+# known_hosts; the same deploy key must be authorized on both.
+if [ -n "${JUMP_HOST:-}" ]; then
+  [ -n "${JUMP_USER:-}" ] || fail "JUMP_HOST is set but JUMP_USER is not"
+  SSH+=(-J "${JUMP_USER}@${JUMP_HOST}:${JUMP_PORT:-22}")
+  echo "==> Using jump host ${JUMP_USER}@${JUMP_HOST}:${JUMP_PORT:-22}"
+fi
+SSH+=("$TARGET")
 RPATH="$(printf '%q' "$DEPLOY_PATH")"
 "${SSH[@]}" true || fail "cannot reach $TARGET over SSH"
 "${SSH[@]}" "docker compose version >/dev/null" || fail "docker compose is not available on $DEPLOY_HOST"
