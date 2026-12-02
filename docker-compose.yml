@@ -1,58 +1,122 @@
+# Used both locally (`docker compose up --build`) and on the server (`./deploy.sh` pulls the GHCR images).
+# Every value comes from .env: ./dev.sh's native run reads the same file. `environment:` below only sets
+# what differs inside the compose network (localhost there is the container itself, not the host).
+#
+# Ports: only the web UI is published on all interfaces. db and silo are published on 127.0.0.1 only, so
+# `./dev.sh` (native API/worker on the host) can still reach them; nothing outside the machine can.
+
+x-app: &app
+  env_file: [{path: .env, required: false}]
+  restart: unless-stopped
+
 services:
   db:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:0.8.7-pg16
     environment:
       POSTGRES_USER: kg
-      POSTGRES_PASSWORD: kg
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: kg
-    ports: ["5433:5432"]
+    ports: ["127.0.0.1:${DB_PORT:-5433}:5432"]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "kg"]
-      interval: 2s
-      retries: 15
-  silo:  # S3-compatible object storage for PDFs (MinIO fork: pgsty/silo)
-    image: pgsty/silo:latest
+      test: ["CMD", "pg_isready", "-U", "kg", "-d", "kg"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  silo:  # S3-compatible object storage for uploaded documents (MinIO fork: pgsty/silo)
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
-      MINIO_ROOT_USER: ${SILO_USER:-certabot}
-      MINIO_ROOT_PASSWORD: ${SILO_PASSWORD:-cse123456}
-    ports: ["9000:9000", "9001:9001"]
+      MINIO_ROOT_USER: ${SILO_USER:?set SILO_USER in .env}
+      MINIO_ROOT_PASSWORD: ${SILO_PASSWORD:?set SILO_PASSWORD in .env}
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes: ["silo:/data"]
-  silo-init:  # one-shot: create the "documents" bucket
-    image: pgsty/silo:latest
-    entrypoint: ["sh", "-c", "until mc alias set silo http://silo:9000 \"$$U\" \"$$P\"; do sleep 1; done && mc mb -p silo/documents"]
+    healthcheck:
+      test: ["CMD-SHELL", "MC_HOST_h=http://127.0.0.1:9000 mc ready h"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  silo-init:  # one-shot: create the documents bucket (idempotent)
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
+    entrypoint: ["sh", "-c", "mc alias set silo http://silo:9000 \"$$U\" \"$$P\" && mc mb -p \"silo/$$B\""]
     environment:
       U: ${SILO_USER}
       P: ${SILO_PASSWORD}
-    depends_on: [silo]
-  # api and worker read the same .env as ./dev.sh (LLM keys, SILO_*, KG_*); `environment` below only
-  # overrides what differs inside the compose network: localhost there is the container, not the host.
-  api:
-    build: .
-    env_file: [{path: .env, required: false}]
+      B: ${SILO_BUCKET:-documents}
+    depends_on:
+      silo: {condition: service_healthy}
+    restart: "no"
+
+  migrate:  # one-shot: apply Alembic migrations; api and worker start only after it exits 0
+    <<: *app
+    image: ghcr.io/lehuynhthien05/knowledge-graph-generation/api:latest
+    build: {context: ., args: {EXTRAS: ""}}
+    command: ["alembic", "upgrade", "head"]
     environment:
-      DATABASE_URL: postgresql+psycopg://kg:kg@db:5432/kg
-      SILO_ENDPOINT: http://silo:9000
-    ports: ["8000:8000"]
+      DATABASE_URL: postgresql+psycopg://kg:${POSTGRES_PASSWORD}@db:5432/kg
     depends_on:
       db: {condition: service_healthy}
-      silo-init: {condition: service_completed_successfully}
-  worker:
-    build:
-      context: .
-      args: {EXTRAS: "[ml]"}
-    command: ["python", "-m", "kg.worker"]
-    env_file: [{path: .env, required: false}]
+    restart: "no"
+
+  api:
+    <<: *app
+    image: ghcr.io/lehuynhthien05/knowledge-graph-generation/api:latest
+    build: {context: ., args: {EXTRAS: ""}}
     environment:
-      DATABASE_URL: postgresql+psycopg://kg:kg@db:5432/kg
+      DATABASE_URL: postgresql+psycopg://kg:${POSTGRES_PASSWORD}@db:5432/kg
+      SILO_ENDPOINT: http://silo:9000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 6
+    depends_on:
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+      silo-init: {condition: service_completed_successfully}
+
+  worker:
+    <<: *app
+    image: ghcr.io/lehuynhthien05/knowledge-graph-generation/worker:latest
+    build: {context: ., args: {EXTRAS: "ml"}}
+    command: ["python", "-m", "kg.worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://kg:${POSTGRES_PASSWORD}@db:5432/kg
       SILO_ENDPOINT: http://silo:9000
       KG_LLM_BASE_URL: ${KG_LLM_BASE_URL:-http://host.docker.internal:11434/v1}  # only for KG_LLM_PROVIDER=openai
       HF_HOME: /models
     extra_hosts: ["host.docker.internal:host-gateway"]  # Linux has no host.docker.internal by default
     volumes: ["models:/models"]  # Hugging Face model cache survives restarts
+    healthcheck:  # no HTTP port: healthy when it can reach the database
+      test: ["CMD", "python", "-c", "import os, sqlalchemy as s; s.create_engine(os.environ['DATABASE_URL']).connect().close()"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+      retries: 3
     depends_on:
-      api: {condition: service_started}  # the api container runs the migrations
+      db: {condition: service_healthy}
+      migrate: {condition: service_completed_successfully}
+      silo-init: {condition: service_completed_successfully}
+
+  frontend:  # built React app on nginx; proxies the API paths to api:8000 like the Vite dev proxy
+    image: ghcr.io/lehuynhthien05/knowledge-graph-generation/frontend:latest
+    build: {context: src/frontend}
+    ports: ["${WEB_PORT:-8080}:8080"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/nginx-health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      api: {condition: service_healthy}
+    restart: unless-stopped
 
 volumes:
+  pgdata:
   models:
   silo:
