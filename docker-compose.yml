@@ -5,9 +5,11 @@
 # Ports: only the web UI is published on all interfaces. db and silo are published on 127.0.0.1 only, so
 # `./dev.sh` (native API/worker on the host) can still reach them; nothing outside the machine can.
 
-# Fixed project name: containers, volumes and the network are prefixed "kg", so this stack can share a
-# server with other compose projects (for example certabot) without name clashes.
-name: kg
+# Everything this stack creates is named certabot2.0: containers certabot2.0-<service>, volumes
+# certabot2.0_<volume>, network certabot2.0_default. The names are set one by one because compose drops the dot
+# from a project name ("certabot2.0" becomes "certabot20"); unique names let this stack share a server with other
+# compose projects (for example the first certabot).
+name: certabot20
 
 x-app: &app
   env_file: [{path: .env, required: false}]
@@ -15,6 +17,7 @@ x-app: &app
 
 services:
   db:
+    container_name: certabot2.0-db
     image: pgvector/pgvector:0.8.7-pg16
     environment:
       POSTGRES_USER: kg
@@ -30,6 +33,7 @@ services:
     restart: unless-stopped
 
   silo:  # S3-compatible object storage for uploaded documents (MinIO fork: pgsty/silo)
+    container_name: certabot2.0-silo
     image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
     command: ["server", "/data", "--console-address", ":9001"]
     environment:
@@ -45,6 +49,7 @@ services:
     restart: unless-stopped
 
   silo-init:  # one-shot: create the documents bucket (idempotent)
+    container_name: certabot2.0-silo-init
     image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z
     entrypoint: ["sh", "-c", "mc alias set silo http://silo:9000 \"$$U\" \"$$P\" && mc mb -p \"silo/$$B\""]
     environment:
@@ -56,8 +61,9 @@ services:
     restart: "no"
 
   migrate:  # one-shot: apply Alembic migrations; api and worker start only after it exits 0
+    container_name: certabot2.0-migrate
     <<: *app
-    image: ghcr.io/lehuynhthien05/knowledge-graph-generation/api:latest
+    image: ghcr.io/lehuynhthien05/certabot2.0/api:latest
     build: {context: ., args: {EXTRAS: ""}}
     command: ["alembic", "upgrade", "head"]
     environment:
@@ -67,8 +73,9 @@ services:
     restart: "no"
 
   api:
+    container_name: certabot2.0-api
     <<: *app
-    image: ghcr.io/lehuynhthien05/knowledge-graph-generation/api:latest
+    image: ghcr.io/lehuynhthien05/certabot2.0/api:latest
     build: {context: ., args: {EXTRAS: ""}}
     environment:
       DATABASE_URL: postgresql+psycopg://kg:${POSTGRES_PASSWORD}@db:5432/kg
@@ -85,8 +92,9 @@ services:
       silo-init: {condition: service_completed_successfully}
 
   worker:
+    container_name: certabot2.0-worker
     <<: *app
-    image: ghcr.io/lehuynhthien05/knowledge-graph-generation/worker:latest
+    image: ghcr.io/lehuynhthien05/certabot2.0/worker:latest
     build: {context: ., args: {EXTRAS: "ml"}}
     command: ["python", "-m", "kg.worker"]
     environment:
@@ -108,7 +116,8 @@ services:
       silo-init: {condition: service_completed_successfully}
 
   frontend:  # built React app on nginx; proxies the API paths to api:8000 like the Vite dev proxy
-    image: ghcr.io/lehuynhthien05/knowledge-graph-generation/frontend:latest
+    container_name: certabot2.0-frontend
+    image: ghcr.io/lehuynhthien05/certabot2.0/frontend:latest
     build: {context: src/frontend}
     ports: ["${WEB_PORT:-8080}:8080"]
     healthcheck:
@@ -121,6 +130,9 @@ services:
     restart: unless-stopped
 
 volumes:
-  pgdata:
-  models:
-  silo:
+  pgdata: {name: certabot2.0_pgdata}
+  models: {name: certabot2.0_models}
+  silo: {name: certabot2.0_silo}
+
+networks:
+  default: {name: certabot2.0_default}
