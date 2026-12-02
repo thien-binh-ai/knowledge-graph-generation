@@ -48,7 +48,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10
+      # setup-uv publishes no moving major tag (no v10, only v10.x.y): pin the exact release
+      - uses: astral-sh/setup-uv@v10.4.1
         with:
           python-version: "3.11"
           enable-cache: true
