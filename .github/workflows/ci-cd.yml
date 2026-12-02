@@ -1,14 +1,11 @@
 name: CI/CD Pipeline
 
-#   push to main   -> test, build and push the images to GHCR (tag `latest`)
-#   push a tag v*  -> build and push the images from that tag (`latest` + `<tag>`), then deploy them to the
-#                     server (job named after the tag); no tests (main tested them)
-#   manual run     -> test, build and push the images to GHCR (tag `latest`)
-# The deploy itself is .github/workflows/deploy.yml, which can also be run by hand.
+#   push to main   -> test, build and push the images to GHCR (tags `latest` and `sha-<commit>`)
+#   manual run     -> the same
+# A tag v* does not run this pipeline: deploy.yml deploys the images main already built for that commit.
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   workflow_dispatch:
 
 # One run at a time; a new run waits instead of cancelling the one in progress
@@ -22,8 +19,6 @@ jobs:
   # ===========================================================================================================
   test:
     name: Test & Validate (CI)
-    # a tag builds code main already tested: no second test run
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -70,8 +65,6 @@ jobs:
   build:
     name: Build & Push ${{ matrix.service }} (CD)
     needs: test
-    # on a tag push test is skipped; build still runs (a skipped `needs` would otherwise skip it too)
-    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -112,27 +105,13 @@ jobs:
           build-args: |
             EXTRAS=${{ matrix.extras }}
           push: true
-          # `latest` is what the server pulls; a tag push also stamps the version (v1.2.0) for tracing and rollback
+          # `latest` for a manual deploy; `sha-<commit>` is what a tag deploy of this commit picks up
           tags: |
             ${{ steps.image.outputs.prefix }}/${{ matrix.service }}:latest
-            ${{ startsWith(github.ref, 'refs/tags/') && format('{0}/{1}:{2}', steps.image.outputs.prefix, matrix.service, github.ref_name) || '' }}
+            ${{ steps.image.outputs.prefix }}/${{ matrix.service }}:sha-${{ github.sha }}
           # links the package to this repository, so GITHUB_TOKEN can push to it (its name is not the repo's)
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
-  # ===========================================================================================================
-  # 3. Deploy: a tag push deploys the images just built for it (the job shows as "Deploy / <tag>")
-  # ===========================================================================================================
-  deploy:
-    name: Deploy
-    needs: build
-    if: ${{ !cancelled() && !failure() && startsWith(github.ref, 'refs/tags/v') }}
-    permissions:
-      contents: read
-      packages: read
-    uses: ./.github/workflows/deploy.yml
-    with:
-      version: ${{ github.ref_name }}
-    secrets: inherit
