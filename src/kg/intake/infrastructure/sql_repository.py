@@ -3,6 +3,7 @@ import hashlib
 from sqlalchemy import Connection, text
 
 from kg.intake.domain.source_document import DocumentVersion, Passage, SourceDocument
+from kg.intake.infrastructure import object_store
 from kg.shared import persist
 from kg.shared.errors import Rejected, UniqueViolation
 from kg.shared.uow import UnitOfWork
@@ -32,13 +33,16 @@ class SqlSourceDocumentRepository:
                 raise
             raise Rejected(f"duplicate of document {self.live_with_hash(doc.current.content_hash)}") from None
         for v in doc.versions:
-            self._conn.execute(
+            inserted = self._conn.execute(
                 text(
                     "insert into document_versions (document_id, number, filename, content, content_hash, parsed) "
-                    "values (:d, :n, :f, :c, :h, :p) on conflict (document_id, number) do update set parsed = excluded.parsed"
+                    "values (:d, :n, :f, :c, :h, :p) on conflict (document_id, number) do update set parsed = excluded.parsed "
+                    "returning xmax = 0"  # true only for a fresh insert, not the update
                 ),
                 {"d": doc.id, "n": v.number, "f": v.filename, "c": v.content, "h": v.content_hash, "p": v.passages is not None},
-            )
+            ).scalar()
+            if inserted:  # a failed put raises and rolls the upload back
+                object_store.put(f"{doc.id}/v{v.number}-{v.filename}", v.filename, v.content)
             if v.passages and v.passages[0].embedding is not None:  # freshly parsed: store passages once
                 self._conn.execute(
                     text(

@@ -1,3 +1,4 @@
+from kg.construction.domain.edge_draft import TERMINAL
 from kg.construction.domain.repositories import ConstructionUnitOfWork
 from kg.shared.errors import Rejected
 
@@ -16,6 +17,6 @@ def cancel_batch(uow: ConstructionUnitOfWork, document_id: str) -> None:
                 draft.cancel()
                 uow.node_drafts.save(draft)
         for edge in uow.edge_drafts.for_batch(batch.id):
-            if edge.state not in ("Accepted", "Dropped"):
+            if edge.state not in TERMINAL:
                 edge.cancel()
                 uow.edge_drafts.save(edge)

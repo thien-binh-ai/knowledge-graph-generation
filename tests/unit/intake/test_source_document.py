@@ -109,18 +109,18 @@ def test_new_version_parse_diffs_against_built_version():  # case 6 (domain part
     doc = doc_in("Built")
     doc.upload_new_version("a.txt", b"one. three. four.")
     doc.parsed([Passage("p1", 0, "one."), Passage("p3", 1, "three."), Passage("p4", 2, "four.")], "m")
+    # p2 was dropped, but the graph only grows: its nodes keep their provenance (no PassagesRemoved)
     assert [(e.name, e.data["passage_ids"]) for e in doc.events[1:]] == [
         ("ChangedPassagesDetected", ["p3", "p4"]),
-        ("PassagesRemoved", ["p2"]),
     ]
 
 
-# §7.1 Delete column
+# §7.1 Delete column: the graph only grows, so deleting never removes provenance
 @pytest.mark.parametrize("state,events", [
     ("Uploaded", ["DocumentDeleted"]),
-    ("Parsed", ["DocumentDeleted", "PassagesRemoved"]),
-    ("Building", ["DocumentDeleted", "PassagesRemoved"]),
-    ("Built", ["DocumentDeleted", "PassagesRemoved"]),
+    ("Parsed", ["DocumentDeleted"]),
+    ("Building", ["DocumentDeleted"]),
+    ("Built", ["DocumentDeleted"]),
 ])
 def test_delete(state, events):
     doc = doc_in(state)

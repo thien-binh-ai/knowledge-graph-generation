@@ -13,6 +13,6 @@ class LlmSignalExtractor:
     def __init__(self, llm: LlmGateway):
         self._llm = llm
 
-    def extract(self, text: str) -> dict:
-        reply = self._llm.complete_json(_SYSTEM, text)
+    def extract(self, text: str, pinned: list[str] | tuple = ()) -> dict:
+        reply = self._llm.complete_json(_SYSTEM, text)  # skills need the harness; one JSON call ignores `pinned`
         return {k: [str(x) for x in reply.get(k, [])] for k in ("facts", "keywords", "invariants")}

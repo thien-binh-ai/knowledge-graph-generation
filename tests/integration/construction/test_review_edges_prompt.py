@@ -25,7 +25,7 @@ def node(key, name, fact):
 def edge_pipeline(db, store_fact=STORE, store_revisions=(), **kw):
     p = Pipeline(db, judge=FakeJudge(False), **kw)
     p.generator.nodes = [node("a", "Login service", LOGIN), node("b", "Token store", store_fact)]
-    p.generator.edges = [{"source": "a", "type": "Uses", "target": "b"}]
+    p.generator.edges = [{"source": "a", "type": "Uses", "target": "b", "quote": LOGIN}]
     p.generator.revisions = list(store_revisions)
     return p
 
@@ -88,22 +88,38 @@ def test_edge_linked_when_both_endpoints_committed(db):  # case 31
     assert [(r.s, r.type, r.tgt) for r in rel] == [("Login service", "uses", "Token store")]
 
 
-def test_edge_rejected_three_times_is_dropped(db):  # case 32
+def test_rejected_edge_withdrawn_with_a_quote_is_dropped(db):  # phase 5
     p = edge_pipeline(db, llm=fake_llm(edge_supported=False))
+    p.generator.debate = [lambda tools: tools.call("search_passages", {"query": STORE}) and
+                          {"decision": "withdraw", "quote": STORE, "passage": 1, "reason": "it only keeps tokens"}]
     p.upload(f"{LOGIN} {STORE}".encode())
     p.run()
     assert p.one("select state from edge_drafts") == "Dropped"
-    assert p.one("select jsonb_array_length(data -> 'attempts') from edge_drafts") == 3
-    assert [c[0] for c in p.generator.calls].count("revise_edge") == 2
+    review = p.one("select data -> 'attempts' -> -1 -> 'review' from edge_drafts")
+    assert [h["actor"] for h in review] == ["critic", "generator"]  # history kept, not dropped silently
     assert p.one("select count(*) from relations") == 0
+    assert p.one("select state from batches") == "Closed"
+
+
+def test_rejected_edge_defended_without_a_new_quote_needs_review(db):  # phase 5
+    p = edge_pipeline(db, llm=fake_llm(edge_supported=False))
+    p.generator.debate = [{"decision": "defend", "quote": LOGIN, "passage": 0}]  # the critic has read passage 0
+    p.upload(f"{LOGIN} {STORE}".encode())
+    p.run()
+    assert p.one("select state from edge_drafts") == "NeedsReview"
+    assert p.one("select count(*) from relations") == 0
+    assert p.one("select state from batches") == "Closed"  # NeedsReview is final for the batch
 
 
 def test_same_triple_from_another_document_adds_provenance(db):  # case 34, idempotent link
     p = Pipeline(db)  # judge says "same": doc 2's nodes merge into doc 1's
     p.generator.nodes = [node("a", "Login service", LOGIN), node("b", "Token store", STORE)]
-    p.generator.edges = [{"source": "a", "type": "uses", "target": "b"}]
+    p.generator.edges = [{"source": "a", "type": "uses", "target": "b", "quote": LOGIN}]
     p.upload(f"{LOGIN} {STORE}".encode(), "one.txt")
     p.run()
+    # the second document's ends are merged nodes, so its edge is reviewed: Agent 1 defends it on a passage it read
+    p.generator.debate = [lambda tools: tools.call("read_passages", {"passage": 0, "before": 0, "after": 0}) and
+                          {"decision": "defend", "quote": LOGIN, "passage": 0}]
     p.upload(f"{LOGIN} {STORE} Unrelated closing line.".encode(), "two.txt")
     p.run()
     assert p.one("select count(*) from relations") == 1
@@ -133,11 +149,12 @@ def test_critiques_become_a_candidate_that_activates_after_regression(db):  # ca
     assert versions[1].regression == {"sample_size": 1, "active_rate": 100.0, "candidate_rate": 100.0}
     assert p.one("select prompt_version from batches") == 1  # the batch kept its prompt
 
-    nodes_before = p.q("select id, version from nodes")
+    nodes_before = p.q("select id from nodes")
     p.upload(LOGIN.encode(), "next.txt")
     p.run()
     assert p.one("select prompt_version from batches order by id desc limit 1") == 2  # next batch uses it
-    assert set(nodes_before) <= set(p.q("select id, version from nodes"))  # accepted nodes not rebuilt
+    # accepted nodes are not rebuilt; one drafted again by name may gain facts (the known-node cache)
+    assert set(nodes_before) <= set(p.q("select id from nodes where state = 'Active'"))
 
 
 def test_candidate_that_regresses_is_rolled_back(db):  # case 39
@@ -188,3 +205,54 @@ def test_human_verified_nodes_are_left_out_of_the_sample(db):  # A16, C18 sweep 
     run_regression(SqlConstructionUnitOfWork(db), GraphQueries(db), IntakeQueries(db), p.generator, p.critic, 2)
     assert p.one("select regression ->> 'sample_size' from prompt_versions where number = 2") == "0"
     assert p.one("select state from prompt_versions where number = 2") == "Active"
+
+
+def test_edges_of_one_passage_block_are_checked_in_one_call(db):  # phase 3
+    from kg.construction.infrastructure.critic import _EDGES
+    other = "The login service writes the audit log."
+    p = edge_pipeline(db)
+    p.generator.nodes += [node("c", "Audit log", other)]
+    p.generator.edges += [{"source": "a", "type": "writes", "target": "c", "quote": other}]
+    p.upload(f"{LOGIN} {STORE} {other}".encode())
+    p.run()
+    assert sorted(r.state for r in p.q("select state from edge_drafts")) == ["Accepted", "Accepted"]
+    assert [s for s, _ in p.llm.calls].count(_EDGES) == 1
+
+
+def test_edge_without_a_quote_goes_back_once_then_drops(db):  # phase 2
+    p = edge_pipeline(db)
+    p.generator.edges = [{"source": "a", "type": "uses", "target": "b", "quote": "", "passage": None}]
+    p.upload(f"{LOGIN} {STORE}".encode())
+    p.run()
+    assert p.one("select state from edge_drafts") == "Dropped"
+    assert [c[0] for c in p.generator.calls].count("revise_edge") == 1
+    assert p.one("select state from batches") == "Closed"
+
+
+def test_edge_whose_end_was_merged_after_commit_is_checked_on_the_root(db):  # phase 6
+    from kg.construction.application.verify_edge_draft import verify_edge_draft
+    from kg.construction.domain.edge_draft import EdgeDraft, endpoint
+    from kg.graph.domain.knowledge_node import facts_from
+    from kg.graph.domain.knowledge_node import KnowledgeNode
+    p = edge_pipeline(db)
+    p.generator.edges = []
+    doc = p.upload(f"{LOGIN} {STORE}".encode())
+    p.run()
+    login, store = (str(p.one("select id from nodes where data ->> 'name' = :n", n=n)) for n in ("Login service", "Token store"))
+    pid = str(p.one("select id from passages where position = 0"))
+    with SqlGraphUnitOfWork(db, p.embedder.model_name) as uow:  # a second node, merged into the store afterwards
+        twin = KnowledgeNode.create("01a22200-0000-7000-8000-000000000001", None, "Token store copy", "component",
+                                    facts_from([STORE], doc, 1, [pid]), [], [], "agent")
+        uow.nodes.save(twin)
+        twin.merge_into(uow.nodes.get(store))
+        uow.nodes.save(twin)
+        uow.nodes.save(uow.nodes.get(store))
+    batch = str(p.one("select id from batches"))
+    e = EdgeDraft.propose("01a22200-0000-7000-8000-000000000002", batch, doc, 1, endpoint(node_id=login),
+                          endpoint(node_id=twin.id), "uses", [pid], LOGIN, pid)
+    with SqlConstructionUnitOfWork(db) as uow:
+        uow.edge_drafts.save(e)
+    verify_edge_draft(SqlConstructionUnitOfWork(db), GraphQueries(db), IntakeQueries(db), p.critic, e.id, 1)
+    with SqlConstructionUnitOfWork(db) as uow:
+        checked = uow.edge_drafts.get(e.id)
+    assert checked.target["node_id"] == store and checked.state != "Ready"

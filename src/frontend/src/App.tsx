@@ -1,10 +1,8 @@
-import React, { useEffect, useState } from 'react'
-import { DocumentManager } from './components/DocumentManager'
-import { GraphExplorer } from './components/GraphExplorer'
-import { MappingTester } from './components/MappingTester'
-import { Navbar } from './components/Navbar'
-import { ReviewQueue } from './components/ReviewQueue'
-import { DocumentRecord } from './types'
+import React, { useState } from 'react'
+import { Navigate, Route, Routes } from 'react-router'
+import { AdminPage } from './pages/AdminPage'
+import { LoginPage } from './pages/LoginPage'
+import { UserChatPage } from './pages/UserChatPage'
 
 interface Toast {
   id: string
@@ -13,27 +11,7 @@ interface Toast {
 }
 
 export const App: React.FC = () => {
-  const [activeTab, setActiveTab] = useState<'documents' | 'review' | 'mapping' | 'graph'>('documents')
   const [toasts, setToasts] = useState<Toast[]>([])
-  const [heldOutCount, setHeldOutCount] = useState<number>(0)
-
-  // Persist tracked documents in localStorage for convenience during testing
-  const [documents, setDocuments] = useState<DocumentRecord[]>(() => {
-    try {
-      const saved = localStorage.getItem('kg_docs')
-      return saved ? JSON.parse(saved) : []
-    } catch {
-      return []
-    }
-  })
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('kg_docs', JSON.stringify(documents))
-    } catch (e) {
-      console.error(e)
-    }
-  }, [documents])
 
   const showToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
     const id = Math.random().toString(36).substring(2, 9)
@@ -44,68 +22,35 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div style={{ minHeight: '100vh', paddingBottom: '2rem' }}>
-      <Navbar
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        heldOutCount={heldOutCount}
-      />
+    <div className="app">
+      <Routes>
+        {/* Authentication */}
+        <Route path="/login" element={<LoginPage showToast={showToast} />} />
 
-      <main className="container">
-        {activeTab === 'documents' && (
-          <DocumentManager
-            documents={documents}
-            setDocuments={setDocuments}
-            showToast={showToast}
-          />
-        )}
+        {/* User page: standalone chat frame + DB-backed conversation history sidebar */}
+        <Route path="/user" element={<UserChatPage showToast={showToast} />} />
+        <Route path="/user/*" element={<Navigate to="/user" replace />} />
 
-        {activeTab === 'review' && (
-          <ReviewQueue
-            showToast={showToast}
-            onQueueUpdate={(count) => setHeldOutCount(count)}
-          />
-        )}
+        {/* Admin page: document loading, review queue, and knowledge graph */}
+        <Route path="/admin/*" element={<AdminPage showToast={showToast} />} />
 
-        {activeTab === 'mapping' && (
-          <MappingTester showToast={showToast} />
-        )}
-
-        {activeTab === 'graph' && (
-          <GraphExplorer showToast={showToast} />
-        )}
-      </main>
+        {/* Convenience redirects */}
+        <Route path="/" element={<Navigate to="/user" replace />} />
+        <Route path="/chat" element={<Navigate to="/user" replace />} />
+        <Route path="/assistant" element={<Navigate to="/user" replace />} />
+        <Route path="/documents" element={<Navigate to="/admin" replace />} />
+        <Route path="/graph" element={<Navigate to="/admin/graph" replace />} />
+        <Route path="*" element={<Navigate to="/user" replace />} />
+      </Routes>
 
       {/* Floating Toast Alerts */}
-      <div
-        style={{
-          position: 'fixed',
-          top: '4.5rem',
-          right: '1.5rem',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '0.5rem',
-          zIndex: 100,
-        }}
-      >
+      <div className="toasts" role="status" aria-live="polite">
         {toasts.map((t) => (
-          <div
-            key={t.id}
-            className={`badge ${
-              t.type === 'success' ? 'badge-green' : t.type === 'error' ? 'badge-red' : 'badge-blue'
-            }`}
-            style={{
-              padding: '0.6rem 1rem',
-              fontSize: '0.85rem',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.4)',
-              backdropFilter: 'blur(8px)',
-            }}
-          >
-            {t.message}
-          </div>
+          <div key={t.id} className={`toast toast-${t.type}`}>{t.message}</div>
         ))}
       </div>
     </div>
   )
 }
+
 export default App

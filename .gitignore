@@ -4,3 +4,17 @@ __pycache__/
 node_modules/
 dist/
 .DS_Store
+.run/
+reports/
+*.log
+
+# local database dumps: they hold the full content of uploaded documents
+backups/
+*.dump
+*.sql
+# per-database eval data: relation ids belong to one local build
+eval/labels/
+
+# local outputs and docs, not part of the repo
+Claude outputs/
+docs/

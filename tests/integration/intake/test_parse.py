@@ -63,3 +63,14 @@ def test_failing_handler_is_redelivered_with_backoff(db):
     assert len(calls) == 2
     with db.connect() as conn:
         assert conn.execute(text("select delivered_at is not null from outbox")).scalar()
+
+
+def test_commit_events_are_delivered_before_older_slow_events(db):
+    from kg.shared.events import DomainEvent
+
+    with db.begin() as conn:
+        outbox.write(conn, [DomainEvent("NodeDraftGenerated", {"n": 1}), DomainEvent("NodeDraftHumanApproved", {"n": 2})])
+    seen = []
+    handlers = {name: [lambda e, name=name: seen.append(name)] for name in ("NodeDraftGenerated", "NodeDraftHumanApproved")}
+    outbox.dispatch_once(db, handlers, limit=1)
+    assert seen == ["NodeDraftHumanApproved"]

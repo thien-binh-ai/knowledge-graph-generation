@@ -32,8 +32,11 @@ def test_upload_to_committed_nodes(db):  # case 4, case 12, case 25, case 37 end
     assert "NoRevisionNeeded" in p.events()  # 0 critiques
 
 
+PARAPHRASE = "At most 5 s is the login timeout."  # not verbatim, so the critic must run BERTScore on it
+
+
 def test_batch_uses_the_active_prompt_and_drafts_wait_in_generated(db):
-    p = Pipeline(db)
+    p = Pipeline(db, generator=FakeGenerator(nodes=[node("Login timeout", PARAPHRASE)]))
     p.scorer.down = True  # verification cannot run, so the batch stays Running with Generated drafts
     doc_id = p.upload(DOC)
     p.run()
@@ -60,7 +63,7 @@ def test_zero_drafts_settles_at_once(db):  # C6 quantity
 
 
 def test_model_outage_does_not_consume_the_attempt_and_redelivery_is_idempotent(db):  # case 17
-    p = Pipeline(db)
+    p = Pipeline(db, generator=FakeGenerator(nodes=[node("Login timeout", PARAPHRASE)]))
     p.scorer.down = True
     p.upload(b"The login timeout is at most 5 s.")
     p.run()
@@ -78,8 +81,11 @@ def test_model_outage_does_not_consume_the_attempt_and_redelivery_is_idempotent(
 
 def test_contradiction_veto_through_the_critic(db):  # case 48 with the real Critic
     p = Pipeline(db, llm=fake_llm(contradiction="draft says >= 5 s, passage says <= 5 s"))
-    p.generator.nodes = [node("Login timeout", "The login timeout is at most 5 s.")]
-    p.generator.revisions = [node("Login timeout", "The login timeout is at most 5 s.")] * 2
+    # the draft states a rule of its own (an invariant): the veto checks it against the passage. A draft of
+    # verbatim facts alone skips the veto (tests/unit/construction/test_veto_skip.py).
+    drafted = node("Login timeout", "The login timeout is at most 5 s.", invariants=["timeout >= 5 s"])
+    p.generator.nodes = [drafted]
+    p.generator.revisions = [drafted] * 2
     p.upload(b"The login timeout is at most 5 s.")
     p.run()
     attempts = p.one("select data -> 'attempts' from node_drafts")
@@ -122,3 +128,73 @@ def test_three_failures_hold_out_and_keep_the_batch_open(db):  # case 16
     assert p.one("select count(*) from nodes") == 0  # not committed
     assert p.one("select state from batches") == "Running"  # HeldOut is not terminal: waits for review
     assert p.one("select state from documents where id = :d", d=doc_id) == "Building"
+
+
+def test_edge_to_a_node_the_agent_looked_up_itself(db, monkeypatch):  # harness: node:<id> outside `existing`
+    from kg.graph.public import GraphQueries
+    from tests.fakes import FakeJudge
+    p = Pipeline(db, judge=FakeJudge(False))
+    p.upload(b"The scholarship fund is at least 8% of tuition.")
+    p.run()
+    fund = p.one("select id from nodes where state = 'Active'")
+    p.generator.nodes = [{"key": "c", "name": "council", "type": "Council", "facts": ["The council awards it."],
+                          "keywords": [], "invariants": []}]
+    p.generator.edges = lambda passages, existing: [{"source": "c", "type": "awards", "target": f"node:{fund}"}]
+    monkeypatch.setattr(GraphQueries, "nearest_active_roots", lambda self, v, k: [])  # fund is not in `existing`
+    p.upload(b"The council awards it.", "b.txt")
+    p.run()
+    assert p.one("select count(*) from edge_drafts where data -> 'target' ->> 'node_id' = :n", n=str(fund)) == 1
+
+
+def test_parallel_dispatch_lanes_reach_the_same_graph(db):  # KG_WORKER_CONCURRENCY > 1
+    import threading
+
+    from kg.shared import outbox
+
+    text_ = b"The login timeout is 5 s. The upload limit is 10 MB. Sessions expire after 30 minutes."
+    serial = Pipeline(db)
+    serial.upload(text_)
+    serial.run()
+    expected = serial.q("select data ->> 'name' as name from nodes where state = 'Active' order by 1")
+    from tests.conftest import _RESET
+    with db.begin() as conn:
+        conn.execute(text(_RESET))
+
+    p = Pipeline(db)
+    p.upload(text_)
+    errors = []
+
+    def lane():
+        try:
+            for _ in range(500):
+                if outbox.dispatch_once(db, p.handlers, limit=1) == 0 and not p.one(
+                        "select count(*) from outbox where delivered_at is null"):
+                    return
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    lanes = [threading.Thread(target=lane) for _ in range(4)]
+    for t in lanes:
+        t.start()
+    for t in lanes:
+        t.join()
+    p.run()  # anything a lost optimistic-lock race left for retry
+    assert not errors
+    assert p.q("select data ->> 'name' as name from nodes where state = 'Active' order by 1") == expected
+    assert p.one("select count(*) from outbox where delivered_at is null") == 0
+
+
+def test_settle_with_open_drafts_is_rejected_without_loading_them(db, monkeypatch):
+    from kg.construction.application.settle_batch import settle_batch
+    from kg.construction.infrastructure.sql_repositories import SqlNodeDraftRepository
+    p = Pipeline(db, generator=FakeGenerator(nodes=[node("Login timeout", PARAPHRASE)]))
+    p.scorer.down = True  # a paraphrased fact needs BERTScore, so the draft stays Generated
+    p.upload(DOC)
+    p.run()
+    batch_id = p.one("select id::text from batches")
+    uow = SqlConstructionUnitOfWork(db)
+    with uow:
+        assert uow.node_drafts.any_open(batch_id) and not uow.edge_drafts.any_open(batch_id)
+    monkeypatch.setattr(SqlNodeDraftRepository, "for_batch", lambda *a: pytest.fail("drafts loaded"))
+    with pytest.raises(Rejected, match="drafts open"):
+        settle_batch(SqlConstructionUnitOfWork(db), batch_id)

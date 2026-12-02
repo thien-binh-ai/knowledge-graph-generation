@@ -2,7 +2,7 @@
 
 import json
 import logging
-from typing import Callable
+from collections.abc import Callable
 
 from sqlalchemy import Connection, Engine, text
 
@@ -13,6 +13,17 @@ from kg.shared.ids import new_id
 
 log = logging.getLogger("kg.outbox")
 Handler = Callable[[dict], None]
+
+# Graph commits and their follow-ups: short DB work, no BERTScore. Delivered before the slow agent events,
+# so an accepted or human-approved draft shows up in the graph in seconds, not after the whole backlog.
+FAST_EVENTS = (
+    "DocumentDeleted", "PassagesRemoved", "NodeRetired",
+    "NodeDraftAccepted", "NodeDraftHumanApproved", "NodeDraftDiscarded", "EdgeDraftAccepted",
+    "NodeCreated", "FactsAbsorbed", "NodeRevived", "NodesMerged",
+)
+# Then the steps that start a document, so a new upload is parsed and drafted without waiting for the
+# verification backlog of earlier documents (its drafts then queue with everyone else's).
+START_EVENTS = ("DocumentUploaded", "NewVersionUploaded", "DocumentParsed", "ChangedPassagesDetected", "BatchStarted")
 
 _INSERT = text(
     "insert into outbox (id, name, payload, occurred_at) "
@@ -36,14 +47,23 @@ def dispatch_once(engine: Engine, handlers: dict[str, list[Handler]], limit: int
     longer applies (already done, state moved on): logged, not retried. Any other error retries the
     whole event with exponential backoff, so every handler must be idempotent (D6).
     """
+    # Events no handler listens to (a record such as JudgeDecided or RelationLinked) are delivered at once, in
+    # bulk and in their own short transaction: a lane used to take each of them in turn, and they were a third
+    # of a build's events. Rows another lane holds are skipped (they are taken next time), so lanes never wait
+    # on each other here: holding this update across a handler's LLM call stalled every lane behind it.
+    with engine.begin() as conn:
+        conn.execute(text(
+            "update outbox set delivered_at = now() where id in (select id from outbox where delivered_at is null "
+            "and not (name = any(:handled)) for update skip locked)"), {"handled": [n for n, h in handlers.items() if h]})
     with engine.begin() as conn:
         rows = conn.execute(
             text(
                 "select id, name, payload, attempts from outbox "
                 "where delivered_at is null and next_attempt_at <= now() "
-                "order by case when name = 'MappingRequested' then 0 else 1 end, id limit :n for update skip locked"
+                "order by case when name = 'MappingRequested' then 0 when name = any(:fast) then 1 "
+                "when name = any(:start) then 2 else 3 end, id limit :n for update skip locked"
             ),
-            {"n": limit},
+            {"n": limit, "fast": list(FAST_EVENTS), "start": list(START_EVENTS)},
         ).all()
         for row in rows:
             try:

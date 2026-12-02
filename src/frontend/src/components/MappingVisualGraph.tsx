@@ -93,11 +93,11 @@ export const MappingVisualGraph: React.FC<MappingVisualGraphProps> = ({ request 
 
       try {
         const [nodeRes, relRes] = await Promise.all([
-          getGraphNodes('all'),
+          getGraphNodes('Active'),
           getGraphRelations(),
         ])
         modelNodes = nodeRes.nodes || []
-        modelRelations = relRes.relations || []
+        modelRelations = (relRes.relations || []).filter((r) => r.state !== 'Retired')
       } catch (err) {
         console.warn('Failed to fetch full model graph for mapping tracing', err)
       }
@@ -463,14 +463,26 @@ export const MappingVisualGraph: React.FC<MappingVisualGraphProps> = ({ request 
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
-    const width = canvas.width
-    const height = canvas.height
+    // Handle HiDPI / Retina displays so canvas doesn't blur or distort
+    const dpr = window.devicePixelRatio || 1
+    const rect = canvas.getBoundingClientRect()
+    const displayW = Math.round(rect.width || 1150)
+    const displayH = Math.round(rect.height || 540)
+
+    if (canvas.width !== Math.round(displayW * dpr) || canvas.height !== Math.round(displayH * dpr)) {
+      canvas.width = Math.round(displayW * dpr)
+      canvas.height = Math.round(displayH * dpr)
+    }
+
+    const height = displayH
     const nodes = nodesRef.current
     const links = linksRef.current
 
-    ctx.clearRect(0, 0, width, height)
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
 
     ctx.save()
+    ctx.scale(dpr, dpr)
     ctx.translate(transformRef.current.x, transformRef.current.y)
     ctx.scale(transformRef.current.scale, transformRef.current.scale)
 

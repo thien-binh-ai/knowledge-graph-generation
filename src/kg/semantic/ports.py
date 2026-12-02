@@ -9,6 +9,11 @@ class Embedder(Protocol):
         """Unit-length vectors of settings.EMBED_DIM."""
 
 
+class Ocr(Protocol):
+    def page_text(self, pdf: bytes, page: int) -> str:
+        """The text of one scanned page (1-based), tables one row per line as intake writes them."""
+
+
 class BertScorer(Protocol):
     def score(self, candidate: str, reference: str) -> tuple[float, float]:
         """Raw (not baseline-rescaled) BERTScore precision and recall (A12)."""

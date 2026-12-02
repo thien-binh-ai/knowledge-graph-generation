@@ -1,4 +1,4 @@
-from typing import Callable
+from collections.abc import Callable
 
 
 def find(node_id: str, parent_of: Callable[[str], str | None]) -> tuple[str, list[str]]:

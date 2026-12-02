@@ -1,24 +1,54 @@
-import React, { useEffect, useState } from 'react'
-import { Activity, Database, FileText, Layers, Network, Settings, ShieldCheck } from 'lucide-react'
+import React, { useEffect, useRef, useState } from 'react'
+import {
+  Check,
+  ChevronDown,
+  FileText,
+  LogOut,
+  MessageSquare,
+  Monitor,
+  Moon,
+  Network,
+  RefreshCw,
+  Server,
+  Settings,
+  Shield,
+  Sun,
+} from 'lucide-react'
+import { Link, NavLink, useLocation } from 'react-router'
 import { getApiBaseUrl, pingBackend, setApiBaseUrl } from '../api'
+import { useI18n } from '../i18n'
+import { applyThemePreference, getThemePreference, ThemePreference } from '../theme'
+import { AuthUser } from '../types'
 
 interface NavbarProps {
-  activeTab: 'documents' | 'review' | 'mapping' | 'graph'
-  setActiveTab: (tab: 'documents' | 'review' | 'mapping' | 'graph') => void
   heldOutCount?: number
+  user?: AuthUser | null
+  onLogout?: () => void
 }
 
-export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, heldOutCount }) => {
+export const Navbar: React.FC<NavbarProps> = ({ heldOutCount = 0, user, onLogout }) => {
+  const { pathname } = useLocation()
+  const { lang, setLang, t } = useI18n()
   const [online, setOnline] = useState<boolean | null>(null)
-  const [checking, setChecking] = useState(false)
-  const [showConfig, setShowConfig] = useState(false)
+  const [checkingApi, setCheckingApi] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const [customUrl, setCustomUrl] = useState(getApiBaseUrl())
+  const [urlSaved, setUrlSaved] = useState(false)
+  const [theme, setTheme] = useState<ThemePreference>(getThemePreference)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  const applyTheme = (next: ThemePreference) => {
+    applyThemePreference(next)
+    setTheme(next)
+  }
 
   const checkStatus = async () => {
-    setChecking(true)
-    const isUp = await pingBackend()
-    setOnline(isUp)
-    setChecking(false)
+    setCheckingApi(true)
+    try {
+      setOnline(await pingBackend())
+    } finally {
+      setCheckingApi(false)
+    }
   }
 
   useEffect(() => {
@@ -27,110 +57,209 @@ export const Navbar: React.FC<NavbarProps> = ({ activeTab, setActiveTab, heldOut
     return () => clearInterval(interval)
   }, [])
 
-  const handleSaveUrl = () => {
+  // Close settings dropdown on outside click or Escape
+  useEffect(() => {
+    if (!menuOpen) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [menuOpen])
+
+  const docsActive = pathname === '/admin' || pathname === '/admin/' || pathname === '/admin/documents'
+  const isWide = pathname.startsWith('/admin/graph')
+
+  const saveUrl = () => {
     setApiBaseUrl(customUrl)
-    setShowConfig(false)
+    setUrlSaved(true)
+    setTimeout(() => setUrlSaved(false), 1500)
     checkStatus()
   }
 
   return (
     <header className="header">
-      <div className="header-content">
-        <div className="flex-gap">
-          <div className="brand">
-            <Layers className="text-primary" size={24} color="#3b82f6" />
-            <span>KG Workbench</span>
-            <span className="brand-badge">Adversarial KG</span>
-          </div>
+      <div className={`header-content${isWide ? ' header-wide' : ''}`}>
+        <div className="header-left">
+          <Link to="/admin" className="brand">
+            <img className="brand-logo" src="/certabot-mark.png" alt="" width={28} height={28} />
+            <span>{t('nav.brand')}</span>
+          </Link>
 
-          <div
-            style={{ cursor: 'pointer' }}
-            onClick={checkStatus}
-            title="Click to recheck backend connectivity"
-            className={`badge ${
-              online === null
-                ? 'badge-yellow'
-                : online
-                ? 'badge-green'
-                : 'badge-red'
-            }`}
-          >
-            <Activity size={12} className={checking ? 'spinner' : ''} />
-            <span>{online ? 'API Online' : online === false ? 'API Offline' : 'Connecting...'}</span>
-          </div>
+          <span className="header-divider" aria-hidden="true" />
+
+          <nav className="nav-tabs" aria-label="Admin sections">
+            <NavLink to="/admin" end className={`nav-tab ${docsActive ? 'active' : ''}`}>
+              <FileText size={14} />
+              <span>{t('nav.documents')}</span>
+              {heldOutCount > 0 && (
+                <span className="nav-count" title={t('nav.waitingReview', { count: heldOutCount })}>{heldOutCount}</span>
+              )}
+            </NavLink>
+            <NavLink to="/admin/graph" className={({ isActive }) => `nav-tab ${isActive ? 'active' : ''}`}>
+              <Network size={14} />
+              <span>{t('nav.graph')}</span>
+            </NavLink>
+          </nav>
         </div>
 
-        <nav className="nav-tabs">
-          <button
-            className={`nav-tab ${activeTab === 'documents' ? 'active' : ''}`}
-            onClick={() => setActiveTab('documents')}
-          >
-            <FileText size={16} />
-            <span>Documents (Intake)</span>
-          </button>
+        <div className="header-right">
+          <Link to="/user" className="nav-ghost-link" title={t('nav.openUserChat')}>
+            <MessageSquare size={14} />
+            <span>{t('nav.userChat')}</span>
+          </Link>
 
-          <button
-            className={`nav-tab ${activeTab === 'review' ? 'active' : ''}`}
-            onClick={() => setActiveTab('review')}
-          >
-            <ShieldCheck size={16} />
-            <span>Review Queue</span>
-            {heldOutCount !== undefined && heldOutCount > 0 && (
-              <span className="badge badge-purple" style={{ padding: '0 0.4rem', fontSize: '0.7rem' }}>
-                {heldOutCount}
-              </span>
+          <span className="header-divider" aria-hidden="true" />
+
+          <div className="lang-toggle-group" role="group" aria-label={t('nav.language')}>
+            <button
+              type="button"
+              className={`lang-pill ${lang === 'en' ? 'active' : ''}`}
+              onClick={() => setLang('en')}
+              aria-pressed={lang === 'en'}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              className={`lang-pill ${lang === 'vi' ? 'active' : ''}`}
+              onClick={() => setLang('vi')}
+              aria-pressed={lang === 'vi'}
+            >
+              VI
+            </button>
+          </div>
+
+          {/* Settings Dropdown Trigger + Menu */}
+          <div className="settings-menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className={`settings-trigger ${menuOpen ? 'open' : ''}`}
+              onClick={() => setMenuOpen((o) => !o)}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label={t('nav.settings')}
+              title={t('nav.settings')}
+            >
+              <span className={`status-dot ${online === null ? 'pending' : online ? 'up' : 'down'}`} />
+              <Settings size={15} />
+              <ChevronDown size={13} className="settings-chevron" />
+            </button>
+
+            {menuOpen && (
+              <div className="settings-dropdown" role="menu" aria-label={t('nav.settings')}>
+                {user && (
+                  <div className="sd-section sd-account">
+                    <div className="sd-avatar">
+                      <Shield size={14} />
+                    </div>
+                    <div className="sd-account-info">
+                      <div className="sd-account-name">{user.username}</div>
+                      <div className="sd-account-role">
+                        {user.role === 'ADMIN' ? t('role.ADMIN') : t('role.USER')}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                <div className="sd-section">
+                  <div className="sd-label">{t('nav.appearance')}</div>
+                  <div className="sd-theme-grid">
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={theme === 'light'}
+                      className={`sd-choice ${theme === 'light' ? 'active' : ''}`}
+                      onClick={() => applyTheme('light')}
+                    >
+                      <Sun size={13} />
+                      <span>{t('nav.light')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={theme === 'dark'}
+                      className={`sd-choice ${theme === 'dark' ? 'active' : ''}`}
+                      onClick={() => applyTheme('dark')}
+                    >
+                      <Moon size={13} />
+                      <span>{t('nav.dark')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={theme === 'system'}
+                      className={`sd-choice ${theme === 'system' ? 'active' : ''}`}
+                      onClick={() => applyTheme('system')}
+                    >
+                      <Monitor size={13} />
+                      <span>{t('nav.system')}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="sd-section">
+                  <div className="sd-label-row">
+                    <span className="sd-label">{t('nav.backendApi')}</span>
+                    <button
+                      type="button"
+                      className="sd-status-btn"
+                      onClick={checkStatus}
+                      disabled={checkingApi}
+                      title={t('nav.recheckConn')}
+                    >
+                      <span className={`status-dot ${online === null ? 'pending' : online ? 'up' : 'down'}`} />
+                      <span>{online === null ? t('nav.checking') : online ? t('nav.online') : t('nav.offline')}</span>
+                      <RefreshCw size={11} className={checkingApi ? 'spinner' : ''} />
+                    </button>
+                  </div>
+                  <div className="sd-api-row">
+                    <Server size={13} className="sd-api-icon" />
+                    <input
+                      className="sd-input"
+                      placeholder={t('nav.defaultProxy')}
+                      value={customUrl}
+                      onChange={(e) => setCustomUrl(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') saveUrl()
+                      }}
+                    />
+                    <button type="button" className="sd-save-btn" onClick={saveUrl}>
+                      {urlSaved ? <Check size={13} /> : t('nav.save')}
+                    </button>
+                  </div>
+                </div>
+
+                {onLogout && (
+                  <div className="sd-section sd-footer">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="sd-item sd-item-danger"
+                      onClick={() => {
+                        setMenuOpen(false)
+                        onLogout()
+                      }}
+                    >
+                      <LogOut size={14} />
+                      <span>{t('nav.signOut')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
-          </button>
-
-          <button
-            className={`nav-tab ${activeTab === 'mapping' ? 'active' : ''}`}
-            onClick={() => setActiveTab('mapping')}
-          >
-            <Database size={16} />
-            <span>Semantic Mapping</span>
-          </button>
-
-          <button
-            className={`nav-tab ${activeTab === 'graph' ? 'active' : ''}`}
-            onClick={() => setActiveTab('graph')}
-          >
-            <Network size={16} />
-            <span>Knowledge Graph</span>
-          </button>
-
-          <button
-            className="nav-tab"
-            style={{ padding: '0.5rem' }}
-            onClick={() => setShowConfig(!showConfig)}
-            title="API Settings"
-          >
-            <Settings size={16} />
-          </button>
-        </nav>
-      </div>
-
-      {showConfig && (
-        <div style={{ background: '#0e1726', borderBottom: '1px solid var(--border)', padding: '0.75rem 1.5rem' }}>
-          <div style={{ maxWidth: 800, margin: '0 auto', display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-              Backend URL:
-            </span>
-            <input
-              className="input"
-              style={{ flex: 1, padding: '0.4rem 0.75rem', fontSize: '0.85rem' }}
-              placeholder="Leave empty for Vite proxy (/api) or http://localhost:8000"
-              value={customUrl}
-              onChange={(e) => setCustomUrl(e.target.value)}
-            />
-            <button className="btn btn-primary btn-sm" onClick={handleSaveUrl}>
-              Save
-            </button>
-            <button className="btn btn-secondary btn-sm" onClick={() => setShowConfig(false)}>
-              Close
-            </button>
           </div>
         </div>
-      )}
+      </div>
     </header>
   )
 }

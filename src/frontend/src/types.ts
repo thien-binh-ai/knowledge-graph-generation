@@ -6,6 +6,9 @@ export interface DocumentRecord {
   built_version?: number | null
   parsed?: boolean
   passage_count?: number
+  drafts_total?: number
+  drafts_done?: number
+  drafts_held_out?: number
   queued?: boolean
   timestamp?: string
 }
@@ -24,7 +27,7 @@ export interface HeldOutItem {
   batch_id: string
   document_id: string
   candidate: CandidateNode
-  critiques: string[]
+  critiques: Array<{ kind: string; detail: string } | null> // one per attempt; null = that attempt passed
 }
 
 export interface HeldOutResponse {
@@ -87,4 +90,44 @@ export interface LogEntry {
   requestBody?: unknown
   responseBody?: unknown
   error?: string
+}
+
+export interface ChatAction {
+  step: number
+  tool: string
+  args: Record<string, unknown>
+  result?: unknown
+  error?: string
+  ms: number
+}
+
+export interface ChatTurn {
+  id: string
+  role: 'user' | 'assistant'
+  text: string
+  file?: string
+  actions?: ChatAction[]
+  status?: string // answered | not_found | action | needs_info | error
+  sources?: string[] // node names the answer cites
+  pending?: boolean
+}
+
+export interface ConversationSummary {
+  id: string
+  user_id: string
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export interface Conversation extends ConversationSummary {
+  turns: ChatTurn[]
+}
+
+export type AuthRole = 'ADMIN' | 'USER'
+
+export interface AuthUser {
+  id: string
+  username: string
+  role: AuthRole
 }

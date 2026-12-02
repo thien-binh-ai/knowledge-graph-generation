@@ -3,6 +3,7 @@
 Agent 2 is the real Critic (span retrieval, P/R, veto) over fake models, so its logic is exercised too.
 """
 
+import json
 import re
 
 from sqlalchemy import text
@@ -20,6 +21,15 @@ def words(s: str) -> list[str]:
     return re.findall(r"\w+", s.lower())
 
 
+def with_evidence(edge: dict, passages: list[dict]) -> dict:
+    """A scripted edge without evidence quotes the first passage that holds its "quote" words (default: the type)."""
+    if "passage" in edge:
+        return edge
+    quote = edge.get("quote") or edge["type"]
+    hit = next((p for p in passages if quote.lower() in p["text"].lower()), None)
+    return {**edge, "quote": quote, "passage": hit and hit["position"]}
+
+
 class FakeGenerator:
     """Agent 1. By default one node per passage, facts copied verbatim, no edges.
     Set `nodes`/`edges` to script generate(); `revisions` to script revise()."""
@@ -35,7 +45,7 @@ class FakeGenerator:
         if self.nodes is not None:
             nodes = self.nodes(passages, existing) if callable(self.nodes) else self.nodes
             edges = self.edges(passages, existing) if callable(self.edges) else self.edges
-            return nodes, edges
+            return nodes, [with_evidence(e, passages) for e in edges]
         return [{"key": f"n{p['position']}", "name": " ".join(words(p["text"])[:2]), "type": "concept",
                  "facts": [p["text"]], "keywords": words(p["text"])[:3], "invariants": []} for p in passages], []
 
@@ -45,20 +55,39 @@ class FakeGenerator:
 
     def revise_edge(self, system_prompt, edge, critique, passages):
         self.calls.append(("revise_edge", system_prompt, critique))
-        return self.edge_types.pop(0) if self.edge_types else edge["type"]
+        reply = self.edge_types.pop(0) if self.edge_types else edge["type"]
+        return reply if isinstance(reply, dict) else {"type": reply}
+
+    def debate_turn(self, relation, history, tools):
+        """Scripted by `debate`: a list of moves (dicts, or callables(tools) → move); none left → no decision."""
+        self.calls.append(("debate", None, relation["type"]))
+        moves = getattr(self, "debate", [])
+        move = moves.pop(0) if moves else None
+        return (move(tools) if callable(move) else move), []
 
     def regenerate(self, system_prompt, name, passages):
         facts = ["invented nonsense"] if "BAD" in system_prompt else [p["text"] for p in passages]
         return {"name": name, "type": "concept", "facts": facts, "keywords": [], "invariants": []}
 
 
-def fake_llm(contradiction=None, edge_supported=True):
+def fake_llm(contradiction=None, edge_supported=True, confidence="high"):
     def reply(system, user):
+        if system == critic_mod._EDGES:  # accept each relation on the generator's own quote, or reject it
+            rels = json.loads(user.split("Relations:\n", 1)[1])
+            ok = edge_supported() if callable(edge_supported) else edge_supported
+            return {"results": [{"id": r["id"], "verdict": "accept" if ok else "reject", "quote": r["generator_quote"],
+                                 "passage": r["generator_passage"], "confidence": confidence,
+                                 "fix": "none" if ok else "no_evidence", "fix_detail": ""} for r in rels]}
+        if system == critic_mod._DEBATE:  # re-read the relation's passage with a tool, then rule
+            rel = json.loads(user.split("Relation: ", 1)[1].split("\n", 1)[0])
+            if "Observation:" not in user:
+                return {"thought": "read it", "action": {"tool": "read_passages",
+                                                         "args": {"passage": rel["passage"], "before": 0, "after": 0}}}
+            ok = edge_supported() if callable(edge_supported) else edge_supported
+            return {"thought": "ruled", "final": {"verdict": "accept" if ok else "reject", "quote": rel["quote"],
+                                                  "passage": rel["passage"], "confidence": "high", "fix": "none"}}
         if system == critic_mod._CONTRADICTION:
             return {"contradiction": bool(contradiction), "detail": contradiction or ""}
-        if system == critic_mod._EDGE:
-            ok = edge_supported() if callable(edge_supported) else edge_supported
-            return {"supported": ok, "critique": "" if ok else "passage does not state it"}
         if system == critic_mod._PROMPT:
             return {"prompt": "Active prompt plus rule: copy numbers exactly.", "rules": ["copy numbers exactly"]}
         raise AssertionError(system)
@@ -70,6 +99,10 @@ class FakeJudge:
     def __init__(self, same=True):
         self._same, self.calls = same, []
 
+    def matches(self, candidate, nodes):
+        self.batches = getattr(self, "batches", 0) + 1  # one judge call per commit
+        return [self.same(candidate, n) for n in nodes]
+
     def same(self, candidate, node):
         self.calls.append((candidate["name"], node.name))
         return self._same(candidate, node) if callable(self._same) else self._same
@@ -79,9 +112,10 @@ class FakeExtractor:
     """Agent 3 signals: words as keywords, `timeout`-like variables as invariants, the sentence as a fact."""
 
     def __init__(self, signals=None):
-        self.signals = signals
+        self.signals, self.pinned = signals, []
 
-    def extract(self, text):
+    def extract(self, text, pinned=()):
+        self.pinned.append(list(pinned))
         if self.signals is not None:
             return self.signals
         ws = words(text)
@@ -117,3 +151,25 @@ class Pipeline:
 
     def events(self) -> list[str]:
         return [r.name for r in self.q("select name from outbox order by id")]
+
+
+class ScriptedChatModel:
+    """A LangChain chat model for the Deep Agents harnesses: each turn is a list of (tool name, args) calls.
+    The response tool is named after the result model (e.g. "Drafts"). Records the tool names it was offered."""
+
+    def __new__(cls, *turns):
+        from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+        from langchain_core.messages import AIMessage
+
+        class _Model(GenericFakeChatModel):
+            offered: list = []
+
+            def bind_tools(self, tools, **kw):
+                self.offered.append([getattr(t, "name", None) or t.get("name") for t in tools])
+                return self
+
+        messages = iter([AIMessage("", tool_calls=[{"name": n, "args": a, "id": f"t{i}.{j}"} for j, (n, a) in
+                                                   enumerate(turn)]) for i, turn in enumerate(turns)])
+        model = _Model(messages=messages)
+        model.offered = []
+        return model

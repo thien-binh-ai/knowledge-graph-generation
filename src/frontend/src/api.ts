@@ -1,4 +1,52 @@
-import { ApprovalPayload, DocumentRecord, HeldOutResponse, LogEntry, MapRequest } from './types'
+import {
+  ApprovalPayload,
+  AuthUser,
+  ChatAction,
+  Conversation,
+  ConversationSummary,
+  DocumentRecord,
+  HeldOutResponse,
+  LogEntry,
+  MapRequest,
+} from './types'
+
+const AUTH_TOKEN_KEY = 'kg_auth_token'
+const AUTH_USER_KEY = 'kg_auth_user'
+
+export function getAuthToken(): string | null {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function getStoredUser(): AuthUser | null {
+  try {
+    const raw = localStorage.getItem(AUTH_USER_KEY)
+    return raw ? (JSON.parse(raw) as AuthUser) : null
+  } catch {
+    return null
+  }
+}
+
+export function setAuthSession(token: string, user: AuthUser) {
+  try {
+    localStorage.setItem(AUTH_TOKEN_KEY, token)
+    localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAuthSession() {
+  try {
+    localStorage.removeItem(AUTH_TOKEN_KEY)
+    localStorage.removeItem(AUTH_USER_KEY)
+  } catch {
+    // ignore storage errors
+  }
+}
 
 let apiBaseUrl = '' // Empty uses Vite proxy directly, or custom e.g. http://localhost:8000
 const logListeners: Array<(entry: LogEntry) => void> = []
@@ -43,6 +91,10 @@ async function request<T>(
   const logId = Math.random().toString(36).substring(2, 9)
 
   const headers: Record<string, string> = { ...(options.headers || {}) }
+  const token = getAuthToken()
+  if (token && !headers['Authorization']) {
+    headers['Authorization'] = `Bearer ${token}`
+  }
   let body = options.body
 
   if (options.json !== undefined) {
@@ -108,17 +160,32 @@ export async function getDocuments(): Promise<DocumentRecord[]> {
   return request<DocumentRecord[]>('GET', '/documents')
 }
 
-export async function uploadDocument(file: File): Promise<{ id: string; state: string }> {
-  const formData = new FormData()
-  formData.append('file', file, file.name)
-  return request<{ id: string; state: string }>('POST', '/documents', {
-    body: formData,
-  })
+// The viewer: the original file as a blob (the token goes in the header, never in a URL) and the extracted text
+export async function getDocumentFile(documentId: string): Promise<Blob> {
+  const headers: Record<string, string> = {}
+  const token = getAuthToken()
+  if (token) headers['Authorization'] = `Bearer ${token}`
+  const response = await fetch(`${apiBaseUrl}/documents/${documentId}/file`, { headers })
+  if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
+  return response.blob()
 }
 
-export async function uploadDocumentText(filename: string, text: string): Promise<{ id: string; state: string }> {
-  const file = new File([text], filename, { type: 'text/plain' })
-  return uploadDocument(file)
+export async function getDocumentPassages(
+  documentId: string
+): Promise<{ filename: string; version: number; passages: string[] }> {
+  return request('GET', `/documents/${documentId}/passages`)
+}
+
+export type BatchUploadResult =
+  | { filename: string; id: string; state: string; error?: undefined }
+  | { filename: string; error: string }
+
+export async function uploadDocuments(files: File[]): Promise<BatchUploadResult[]> {
+  const formData = new FormData()
+  files.forEach((file) => formData.append('files', file, file.name))
+  return request<BatchUploadResult[]>('POST', '/documents/batch', {
+    body: formData,
+  })
 }
 
 export async function uploadNewVersion(
@@ -154,6 +221,10 @@ export async function approveHeldOut(
   })
 }
 
+export async function autoApproveAll(): Promise<{ approved_count: number; draft_ids: string[] }> {
+  return request<{ approved_count: number; draft_ids: string[] }>('POST', '/review/auto-approve-all')
+}
+
 export async function discardHeldOut(
   draftId: string,
   reviewer: string
@@ -174,12 +245,104 @@ export async function getMapStatus(requestId: string): Promise<MapRequest> {
   return request<MapRequest>('GET', `/map/${requestId}`)
 }
 
+// 3b. Assistant chat: one turn of the assistant agent, with the tool calls it made.
+// The server builds `reply` from the agent's structured result; `sources` are the nodes it cites.
+export interface ChatReply {
+  reply: string
+  status: string
+  sources: string[]
+  actions: ChatAction[]
+  conversation_id?: string
+  title?: string
+  user_message_id?: string
+  assistant_message_id?: string
+}
+
+export async function sendChat(
+  message: string,
+  history: Array<{ role: string; text: string }>,
+  file?: File | null,
+  options?: { userId?: string; conversationId?: string | null }
+): Promise<ChatReply> {
+  const form = new FormData()
+  form.append('message', message)
+  form.append('history', JSON.stringify(history))
+  if (file) form.append('file', file, file.name)
+  if (options?.userId) form.append('user_id', options.userId)
+  if (options?.conversationId) form.append('conversation_id', options.conversationId)
+  return request<ChatReply>('POST', '/chat', { body: form })
+}
+
+// 3c. Conversations (persisted in Postgres per user_id)
+export async function listConversations(userId: string): Promise<ConversationSummary[]> {
+  return request<ConversationSummary[]>('GET', `/conversations?user_id=${encodeURIComponent(userId)}`)
+}
+
+export async function getConversation(conversationId: string, userId: string): Promise<Conversation> {
+  return request<Conversation>(
+    'GET',
+    `/conversations/${encodeURIComponent(conversationId)}?user_id=${encodeURIComponent(userId)}`
+  )
+}
+
+export async function renameConversation(
+  conversationId: string,
+  userId: string,
+  title: string
+): Promise<ConversationSummary> {
+  return request<ConversationSummary>('PATCH', `/conversations/${encodeURIComponent(conversationId)}`, {
+    json: { user_id: userId, title },
+  })
+}
+
+export async function deleteConversation(conversationId: string, userId: string): Promise<void> {
+  return request<void>(
+    'DELETE',
+    `/conversations/${encodeURIComponent(conversationId)}?user_id=${encodeURIComponent(userId)}`
+  )
+}
+
 export async function pingBackend(): Promise<boolean> {
   try {
-    const res = await fetch(`${apiBaseUrl}/review/held-out?limit=1`)
-    return res.status === 200 || res.status === 404
+    const res = await fetch(`${apiBaseUrl}/health`)
+    return res.ok
   } catch {
     return false
+  }
+}
+
+// 0. Authentication
+export interface AuthResponse {
+  token: string
+  user: AuthUser
+}
+
+export async function login(username: string, password: string): Promise<AuthResponse> {
+  const res = await request<AuthResponse>('POST', '/auth/login', { json: { username, password } })
+  setAuthSession(res.token, res.user)
+  return res
+}
+
+export async function register(username: string, password: string): Promise<AuthResponse> {
+  const res = await request<AuthResponse>('POST', '/auth/register', { json: { username, password } })
+  setAuthSession(res.token, res.user)
+  return res
+}
+
+export async function getMe(): Promise<AuthUser> {
+  const user = await request<AuthUser>('GET', '/auth/me')
+  const token = getAuthToken()
+  if (token) setAuthSession(token, user)
+  return user
+}
+
+export async function logout(): Promise<void> {
+  try {
+    await request<void>('POST', '/auth/logout')
+  } catch {
+    // clear local session even if server already expired the token
+  } finally {
+    clearAuthSession()
   }
 }
 
@@ -207,13 +370,14 @@ export interface GraphNode {
   name: string
   type: string
   state: string
-  verification: string
-  merged_into: string | null
-  aliases: string[]
-  keywords: string[]
-  invariants: string[]
-  facts: string[]
   is_draft?: boolean
+  // detail fields: the graph list omits them (detail=false); getNodeDetail fills them on demand
+  verification?: string
+  merged_into?: string | null
+  aliases?: string[]
+  keywords?: string[]
+  invariants?: string[]
+  facts?: string[]
   trace?: NodeTrace
 }
 
@@ -227,24 +391,42 @@ export interface GraphRelation {
   state: string
 }
 
-export interface GraphStats {
-  active_nodes: number
-  retired_nodes: number
-  active_relations: number
-  total_drafts: number
-  accepted_drafts?: number
-  held_out_drafts: number
-  edge_drafts?: number
+// How many nodes the canvas draws at once. The graph itself has no limit: the view loads up to this many
+// lightweight rows, page by page, and reaches the rest through search and neighborhoods.
+export const GRAPH_RENDER_BUDGET = 5000
+const PAGE = 2000
+
+async function pages<T>(path: string, key: 'nodes' | 'relations', budget: number): Promise<{ items: T[]; total: number }> {
+  const items: T[] = []
+  let after: string | null = null
+  let total = 0
+  do {
+    const sep = path.includes('?') ? '&' : '?'
+    const page: Record<string, unknown> = await request('GET',
+      `${path}${sep}limit=${Math.min(PAGE, budget - items.length)}${after ? `&after=${after}` : ''}`)
+    items.push(...((page[key] as T[]) || []))
+    total = (page.total as number) ?? items.length
+    after = (page.next_cursor as string | null) ?? null
+  } while (after && items.length < budget)
+  return { items, total }
 }
 
-export async function getGraphNodes(state = 'Active'): Promise<{ nodes: GraphNode[]; total: number }> {
-  return request<{ nodes: GraphNode[]; total: number }>('GET', `/graph/nodes?state=${state}`)
+export async function getGraphNodes(state = 'Active', budget = GRAPH_RENDER_BUDGET): Promise<{ nodes: GraphNode[]; total: number }> {
+  const { items, total } = await pages<GraphNode>(`/graph/nodes?state=${state}&detail=false`, 'nodes', budget)
+  return { nodes: items, total }
 }
 
-export async function getGraphRelations(): Promise<{ relations: GraphRelation[]; total: number }> {
-  return request<{ relations: GraphRelation[]; total: number }>('GET', '/graph/relations')
+export async function getGraphRelations(budget = GRAPH_RENDER_BUDGET * 3): Promise<{ relations: GraphRelation[]; total: number }> {
+  const { items, total } = await pages<GraphRelation>('/graph/relations', 'relations', budget)
+  return { relations: items, total }
 }
 
-export async function getGraphStats(): Promise<GraphStats> {
-  return request<GraphStats>('GET', '/graph/stats')
+export async function getNodeDetail(id: string): Promise<GraphNode> {
+  return request<GraphNode>('GET', `/graph/nodes/${id}`)
 }
+
+export async function getNodeNeighbors(id: string, depth = 1):
+  Promise<{ nodes: GraphNode[]; relations: GraphRelation[]; truncated: boolean }> {
+  return request('GET', `/graph/nodes/${id}/neighbors?depth=${depth}`)
+}
+

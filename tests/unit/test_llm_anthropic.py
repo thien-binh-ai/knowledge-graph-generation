@@ -17,7 +17,8 @@ class StubClient:
         return self._reply
 
 
-@pytest.mark.parametrize("text", ['{"same": true}', '```json\n{"same": true}\n```', 'Sure: {"same": true}'])
+@pytest.mark.parametrize("text", ['{"same": true}', '```json\n{"same": true}\n```', 'Sure: {"same": true}',
+                                  '{"same": true}\n{"same": true}'])
 def test_parse_json_object(text):
     assert parse_json_object(text) == {"same": True}
 
@@ -28,7 +29,9 @@ def test_request_shape_and_reply():
     assert reply == {"contradiction": False, "detail": ""}
     k = client.kwargs
     assert (k["model"], k["output_config"], k["fallbacks"]) == ("claude-opus-5-5", {"effort": "medium"}, "default")
-    assert "thinking" not in k and k["system"].startswith("Check.") and "JSON" in k["system"]
+    [block] = k["system"]
+    assert "thinking" not in k and block["text"].startswith("Check.") and "JSON" in block["text"]
+    assert block["cache_control"] == {"type": "ephemeral"}  # the static part is cached
 
 
 @pytest.mark.parametrize("stop", ["refusal", "max_tokens"])
