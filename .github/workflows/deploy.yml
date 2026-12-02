@@ -78,6 +78,31 @@ jobs:
             echo "$k=$v" >> "$GITHUB_ENV"
           done < "$d/deploy.env"
 
+      # App settings kept as separate secrets: each one that is set replaces the same key from ENV_PRODUCTION
+      - name: Add the separate app secrets
+        env:
+          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          KG_AUTO_APPROVE: ${{ secrets.KG_AUTO_APPROVE }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          SILO_ENDPOINT: ${{ secrets.SILO_ENDPOINT }}
+          SILO_USER: ${{ secrets.SILO_USER }}
+          SILO_PASSWORD: ${{ secrets.SILO_PASSWORD }}
+          SILO_BUCKET: ${{ secrets.SILO_BUCKET }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+        run: |
+          f="$RUNNER_TEMP/deploy/app.env"
+          for k in ANTHROPIC_BASE_URL ANTHROPIC_API_KEY KG_AUTO_APPROVE DATABASE_URL SILO_ENDPOINT \
+                   SILO_USER SILO_PASSWORD SILO_BUCKET POSTGRES_PASSWORD DB_PORT; do
+            v="${!k:-}"
+            [ -n "$v" ] || continue
+            grep -v "^${k}=" "$f" > "$f.tmp" || true
+            printf '%s=%s\n' "$k" "$v" >> "$f.tmp"
+            mv "$f.tmp" "$f"
+            echo "$k: from its own secret"
+          done
+
       - name: Install sshpass
         run: |
           sudo apt-get update -qq

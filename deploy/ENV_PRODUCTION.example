@@ -30,6 +30,9 @@ DEPLOY_PATH=certabot2.0
 # 2. App settings: written to the server as .env (the same keys as .env.example)
 # ---------------------------------------------------------------------------------------------------------------
 # DATABASE_URL and SILO_ENDPOINT are set by docker-compose.yml inside the containers; the values here are ignored.
+# These keys can also be separate secrets, which then win over the line here:
+#   ANTHROPIC_BASE_URL ANTHROPIC_API_KEY KG_AUTO_APPROVE DATABASE_URL SILO_ENDPOINT
+#   SILO_USER SILO_PASSWORD SILO_BUCKET POSTGRES_PASSWORD DB_PORT
 POSTGRES_PASSWORD=
 SILO_USER=certabot
 SILO_PASSWORD=
