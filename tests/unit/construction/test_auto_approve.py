@@ -1,4 +1,3 @@
-import pytest
 from kg.construction.domain.critique import Verification, Span
 from kg.construction.domain.node_draft import NodeDraft
 from kg.shared import settings

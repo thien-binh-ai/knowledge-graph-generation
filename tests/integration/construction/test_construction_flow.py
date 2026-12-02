@@ -182,3 +182,19 @@ def test_parallel_dispatch_lanes_reach_the_same_graph(db):  # KG_WORKER_CONCURRE
     assert not errors
     assert p.q("select data ->> 'name' as name from nodes where state = 'Active' order by 1") == expected
     assert p.one("select count(*) from outbox where delivered_at is null") == 0
+
+
+def test_settle_with_open_drafts_is_rejected_without_loading_them(db, monkeypatch):
+    from kg.construction.application.settle_batch import settle_batch
+    from kg.construction.infrastructure.sql_repositories import SqlNodeDraftRepository
+    p = Pipeline(db, generator=FakeGenerator(nodes=[node("Login timeout", PARAPHRASE)]))
+    p.scorer.down = True  # a paraphrased fact needs BERTScore, so the draft stays Generated
+    p.upload(DOC)
+    p.run()
+    batch_id = p.one("select id::text from batches")
+    uow = SqlConstructionUnitOfWork(db)
+    with uow:
+        assert uow.node_drafts.any_open(batch_id) and not uow.edge_drafts.any_open(batch_id)
+    monkeypatch.setattr(SqlNodeDraftRepository, "for_batch", lambda *a: pytest.fail("drafts loaded"))
+    with pytest.raises(Rejected, match="drafts open"):
+        settle_batch(SqlConstructionUnitOfWork(db), batch_id)

@@ -2,33 +2,28 @@ import React, { useEffect, useRef, useState } from 'react'
 import {
   Compass,
   Disc,
-  GitFork,
-  Layers,
   LayoutGrid,
-  ListTree,
   Lock,
-  Minimize2,
+  Maximize2,
   Network,
   RefreshCw,
   RotateCcw,
-  Search,
-  ShieldCheck,
-  Sparkles,
   Unlock,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
 import {
-  getGraphNodes, getGraphRelations, getGraphStats, getNodeDetail, getNodeNeighbors, searchGraphNodes,
-  GraphNode, GraphRelation, GraphStats,
+  getGraphNodes, getGraphRelations, getNodeDetail, getNodeNeighbors,
+  GraphNode, GraphRelation,
 } from '../api'
+import { useI18n } from '../i18n'
 
 interface GraphExplorerProps {
   showToast: (msg: string, type?: 'success' | 'error' | 'info') => void
 }
 
-export type GraphLayoutMode = 'hierarchical' | 'islands' | 'radial'
+export type GraphLayoutMode = 'islands' | 'radial' | 'force'
 
 type NodeKind = 'entity'
 
@@ -85,17 +80,6 @@ function getNodeColor(type: string): string {
     if (t.includes(key)) return val
   }
   return '#3b82f6'
-}
-
-function getNodeTier(type: string, name: string): number {
-  const t = type.toLowerCase()
-  const n = name.toLowerCase()
-  if (t === 'organization' || n.includes('trường') || n.includes('ban giám hiệu')) return 0
-  if (t === 'regulation' || n.includes('quy định') || n.includes('quyết định') || n.includes('văn bản')) return 1
-  if (t === 'committee' || t === 'department' || t === 'fund' || n.includes('hội đồng') || n.includes('phòng') || n.includes('quỹ')) return 2
-  if (t === 'scholarship' || n.includes('học bổng')) return 3
-  if (t === 'scholarship_level' || t === 'limit' || t === 'eligibility_criteria' || t === 'procedure' || n.includes('loại') || n.includes('tiêu chí') || n.includes('học kỳ')) return 4
-  return 3
 }
 
 const CLOUD_STRETCH = 1.6
@@ -294,30 +278,18 @@ function cloudSpots(count: number, sx = 145, sy = 90): { x: number; y: number }[
   return spots
 }
 
-const TIER_META = [
-  { tier: 0, title: 'TẦNG 1: CƠ QUAN / BAN GIÁM HIỆU', y: 85, color: '#3b82f6' },
-  { tier: 1, title: 'TẦNG 2: VĂN BẢN & QUY ĐỊNH PHÁP LÝ', y: 220, color: '#8b5cf6' },
-  { tier: 2, title: 'TẦNG 3: HỘI ĐỒNG, PHÒNG BAN & QUỸ HỌC BỔNG', y: 360, color: '#10b981' },
-  { tier: 3, title: 'TẦNG 4: CHƯƠNG TRÌNH HỌC BỔNG CHÍNH', y: 500, color: '#6366f1' },
-  { tier: 4, title: 'TẦNG 5: MỨC HỌC BỔNG, ĐIỀU KIỆN & TIÊU CHÍ', y: 640, color: '#eab308' },
-]
-
 export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
+  const { t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
   const [nodes, setNodes] = useState<GraphNode[]>([])
   const [relations, setRelations] = useState<GraphRelation[]>([])
-  const [stats, setStats] = useState<GraphStats | null>(null)
   const [loading, setLoading] = useState(false)
   const [selectedSimNode, setSelectedSimNode] = useState<SimNode | null>(null)
   const [hoveredSimNode, setHoveredSimNode] = useState<SimNode | null>(null)
   const [tooltipPos, setTooltipPos] = useState<{ x: number; y: number } | null>(null)
-  const [searchTerm, setSearchTerm] = useState('')
-  const [viewMode, setViewMode] = useState<'visual' | 'cards' | 'triples'>('visual')
-  const [autoRefresh, setAutoRefresh] = useState(true)
-  const [layoutMode, setLayoutMode] = useState<GraphLayoutMode>('hierarchical')
+  const [layoutMode, setLayoutMode] = useState<GraphLayoutMode>('islands')
   const [freezeMotion, setFreezeMotion] = useState(true)
-  // Drafts are not in the graph yet; off by default so two drafts of one concept never look like duplicate nodes
-  const [showDrafts, setShowDrafts] = useState(false)
-  const showDraftsRef = useRef(showDrafts)
 
   // Canvas / Simulation Refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -339,32 +311,26 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
     const d = detailRef.current.get(n.id)
     return d ? { ...d, ...n } : n
   }
-  // Nodes and relations pulled in by search / neighborhood beyond the loaded pages; kept across refreshes
+  // Nodes and relations pulled in by neighborhood expansion beyond the loaded pages; kept across refreshes
   const extraNodesRef = useRef<Map<string, GraphNode>>(new Map())
   const extraRelsRef = useRef<Map<string, GraphRelation>>(new Map())
-  const [nodeTotal, setNodeTotal] = useState(0)
-  const [relTotal, setRelTotal] = useState(0)
-  const [serverHits, setServerHits] = useState<GraphNode[]>([])
 
   const fetchData = async (isInitial = false) => {
     setLoading(true)
     try {
-      const [nodeRes, relRes, statRes] = await Promise.all([
-        getGraphNodes('all'),
+      const [nodeRes, relRes] = await Promise.all([
+        getGraphNodes('Active'), // Merged/Retired nodes are history; drawing them shows duplicates
         getGraphRelations(),
-        getGraphStats(),
       ])
       const loaded = new Set((nodeRes.nodes || []).map((n) => n.id))
       const fetchedNodes = [...(nodeRes.nodes || []), ...[...extraNodesRef.current.values()].filter((n) => !loaded.has(n.id))]
-        .filter((n) => showDraftsRef.current || !n.is_draft)
-      const loadedRels = new Set((relRes.relations || []).map((r) => r.id))
-      const fetchedRels = [...(relRes.relations || []), ...[...extraRelsRef.current.values()].filter((r) => !loadedRels.has(r.id))]
-      setNodeTotal(nodeRes.total)
-      setRelTotal(relRes.total)
+        .filter((n) => !n.is_draft)
+      const liveRels = (relRes.relations || []).filter((r) => r.state !== 'Retired')
+      const loadedRels = new Set(liveRels.map((r) => r.id))
+      const fetchedRels = [...liveRels, ...[...extraRelsRef.current.values()].filter((r) => !loadedRels.has(r.id))]
 
       setNodes(fetchedNodes)
       setRelations(fetchedRels)
-      setStats(statRes)
 
       // Only re-calculate layout positions if initial load or node count/set changed
       const currentIds = new Set(simNodesRef.current.map((n) => n.id))
@@ -435,34 +401,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
     const cy = canvasH / 2
     communityRef.current = null
 
-    if (mode === 'hierarchical') {
-      const tierGroups: SimNode[][] = [[], [], [], [], []]
-      entitySimNodes.forEach((n) => {
-        const tier = getNodeTier(n.type, n.name)
-        tierGroups[tier].push(n)
-      })
-
-      tierGroups.forEach((group, tierIdx) => {
-        group.sort((a, b) => a.name.localeCompare(b.name, 'vi'))
-        const count = group.length
-        const spacingX = Math.min(220, Math.max(160, (canvasW - 140) / Math.max(count, 1)))
-        const startX = cx - ((count - 1) * spacingX) / 2
-        const tierY = TIER_META[tierIdx].y
-
-        group.forEach((node, idx) => {
-          const prev = prevMap.get(node.id)
-          if (prev && (prev.x !== 0 || prev.y !== 0) && draggedNodeRef.current === prev) {
-            node.x = prev.x
-            node.y = prev.y
-          } else {
-            node.x = startX + idx * spacingX
-            node.y = tierY
-          }
-          node.vx = 0
-          node.vy = 0
-        })
-      })
-    } else if (mode === 'islands') {
+    if (mode === 'islands') {
       // One island per community (densely linked group), so one big web splits into its natural parts;
       // links between islands stay drawn as bridges. Inside an island the hub sits in the middle.
       const adj = new Map<string, SimNode[]>(entitySimNodes.map((n) => [n.id, []]))
@@ -519,24 +458,44 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
       }))
       communityRef.current = group
     } else if (mode === 'radial') {
-      const tierRadii = [70, 160, 270, 380, 480]
-      const tierGroups: SimNode[][] = [[], [], [], [], []]
-      entitySimNodes.forEach((n) => {
-        const tier = getNodeTier(n.type, n.name)
-        tierGroups[tier].push(n)
+      // Concentric rings ordered by node degree (most connected hubs near center, leaves outward)
+      const degree = new Map<string, number>()
+      links.forEach((l) => {
+        degree.set(l.source.id, (degree.get(l.source.id) ?? 0) + 1)
+        degree.set(l.target.id, (degree.get(l.target.id) ?? 0) + 1)
       })
-
-      tierGroups.forEach((group, tierIdx) => {
-        group.sort((a, b) => a.name.localeCompare(b.name, 'vi'))
-        const r = tierRadii[tierIdx]
-        const count = group.length
-        group.forEach((node, idx) => {
-          const angle = (idx / Math.max(count, 1)) * 2 * Math.PI - Math.PI / 2
+      const sorted = [...entitySimNodes].sort(
+        (a, b) => (degree.get(b.id) ?? 0) - (degree.get(a.id) ?? 0) || a.name.localeCompare(b.name, 'vi')
+      )
+      let cursor = 0
+      let ringIdx = 0
+      while (cursor < sorted.length) {
+        const r = ringIdx === 0 ? (sorted.length <= 1 ? 0 : 85) : 85 + ringIdx * 115
+        const capacity = ringIdx === 0 ? Math.min(6, sorted.length) : Math.max(8, Math.floor((2 * Math.PI * r) / 95))
+        const ring = sorted.slice(cursor, cursor + capacity)
+        ring.forEach((node, idx) => {
+          const angle = (idx / Math.max(ring.length, 1)) * 2 * Math.PI - Math.PI / 2
           node.x = cx + Math.cos(angle) * r
           node.y = cy + Math.sin(angle) * r
           node.vx = 0
           node.vy = 0
         })
+        cursor += ring.length
+        ringIdx++
+      }
+    } else if (mode === 'force') {
+      const spots = cloudSpots(entitySimNodes.length, 95, 75)
+      entitySimNodes.forEach((node, idx) => {
+        const prev = prevMap.get(node.id)
+        if (prev && (prev.x !== 0 || prev.y !== 0)) {
+          node.x = prev.x
+          node.y = prev.y
+        } else {
+          node.x = cx + spots[idx].x
+          node.y = cy + spots[idx].y
+        }
+        node.vx = 0
+        node.vy = 0
       })
     }
   }
@@ -568,6 +527,52 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
     isolatedZoneRef.current = { x: canvasW / 2 - rx, y: top, w: rx * 2, h: ry * 2, count: isolated.length }
   }
 
+  // Fit the entire graph (connected nodes + isolated zone) cleanly into the viewport without auto-zooming in
+  const fitToOverview = () => {
+    const canvas = canvasRef.current
+    const simNodes = simNodesRef.current
+    if (!canvas || simNodes.length === 0) {
+      transformRef.current = { x: 0, y: 0, scale: 1 }
+      return
+    }
+    const rect = canvas.getBoundingClientRect()
+    const vw = rect.width || window.innerWidth || 1300
+    const vh = rect.height || Math.max(window.innerHeight - 52, 600)
+    let minX = Infinity
+    let maxX = -Infinity
+    let minY = Infinity
+    let maxY = -Infinity
+    for (const n of simNodes) {
+      const pad = n.radius + 70
+      if (n.x - pad < minX) minX = n.x - pad
+      if (n.x + pad > maxX) maxX = n.x + pad
+      if (n.y - pad < minY) minY = n.y - pad
+      if (n.y + pad > maxY) maxY = n.y + pad
+    }
+    const zone = isolatedZoneRef.current
+    if (zone) {
+      if (zone.x < minX) minX = zone.x
+      if (zone.x + zone.w > maxX) maxX = zone.x + zone.w
+      if (zone.y < minY) minY = zone.y
+      if (zone.y + zone.h > maxY) maxY = zone.y + zone.h
+    }
+    const bw = Math.max(maxX - minX, 1)
+    const bh = Math.max(maxY - minY, 1)
+    const padTop = 76
+    const padSide = 48
+    const padBottom = 64
+    const availW = Math.max(vw - padSide * 2, 200)
+    const availH = Math.max(vh - padTop - padBottom, 200)
+    const scale = Math.min(availW / bw, availH / bh, 1)
+    const midX = (minX + maxX) / 2
+    const midY = (minY + maxY) / 2
+    transformRef.current = {
+      scale,
+      x: vw / 2 - midX * scale,
+      y: padTop + availH / 2 - midY * scale,
+    }
+  }
+
   // Build entity circular nodes and direct edge relations (label on edge)
   const rebuildSimulation = (
     fetchedNodes: GraphNode[],
@@ -575,8 +580,9 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
     currentMode = layoutMode
   ) => {
     const prevMap = new Map(simNodesRef.current.map((n) => [n.id, n]))
-    const canvasW = canvasRef.current ? canvasRef.current.width : 1300
-    const canvasH = canvasRef.current ? canvasRef.current.height : 740
+    const rect = canvasRef.current?.getBoundingClientRect()
+    const canvasW = rect?.width || window.innerWidth || 1300
+    const canvasH = rect?.height || Math.max(window.innerHeight - 52, 600)
 
     // 1. Entity Nodes Only (Zero relation nodes on canvas)
     const entitySimNodes: SimNode[] = fetchedNodes.map((n) => {
@@ -634,12 +640,13 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
 
     simNodesRef.current = entitySimNodes
     simLinksRef.current = newLinks
+    fitToOverview()
   }
 
   // Live update while documents build: nodes already on the canvas keep their place; only new nodes, and
   // nodes moving between the graph and the isolated zone, are placed. "Sắp xếp lại" runs the full layout.
   const mergeIntoCanvas = (fetchedNodes: GraphNode[], fetchedRels: GraphRelation[]) => {
-    const canvasW = canvasRef.current ? canvasRef.current.width : 1300
+    const canvasW = canvasRef.current?.getBoundingClientRect().width || 1300
     const prev = new Map(simNodesRef.current.map((n) => [n.id, n]))
     const fetchedIds = new Set(fetchedNodes.map((n) => n.id))
     const linked = new Set<string>()
@@ -693,10 +700,17 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
           a += Math.PI / 4
         } while (occupied(x, y) && a < 4 * Math.PI)
       } else {
-        const tier = TIER_META[getNodeTier(n.type, n.name)]
-        const row = graphNodes.filter((o) => placed.has(o.id) && Math.abs(o.y - tier.y) < 30)
-        y = tier.y
-        x = row.length ? Math.max(...row.map((o) => o.x)) + 180 : canvasW / 2
+        let r = 80
+        let a = 0
+        do {
+          x = canvasW / 2 + Math.cos(a) * r
+          y = 360 + Math.sin(a) * r
+          a += Math.PI / 5
+          if (a >= 2 * Math.PI) {
+            a = 0
+            r += 90
+          }
+        } while (occupied(x, y) && r < 2400)
       }
       n.x = x
       n.y = y
@@ -722,8 +736,21 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
 
   const switchLayout = (mode: GraphLayoutMode) => {
     setLayoutMode(mode)
-    setFreezeMotion(true) // show the chosen layout as arranged
-    rebuildSimulation(nodes, relations, mode)
+    if (mode === 'force') {
+      rebuildSimulation(nodes, relations, 'force')
+      const zone = isolatedZoneRef.current
+      const shift = zone ? (canvasRef.current?.height ?? 740) / 2 + 380 - zone.y : 0
+      if (zone && shift > 0) {
+        isolatedZoneRef.current = { ...zone, y: zone.y + shift }
+        simNodesRef.current.forEach((n) => {
+          if (n.isolated) n.y += shift
+        })
+      }
+      setFreezeMotion(false)
+    } else {
+      setFreezeMotion(true) // show the chosen layout as arranged
+      rebuildSimulation(nodes, relations, mode)
+    }
   }
 
   const toggleMotion = () => {
@@ -758,16 +785,6 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
   useEffect(() => { loadDetail(selectedSimNode) }, [selectedSimNode])
   useEffect(() => { loadDetail(hoveredSimNode) }, [hoveredSimNode])
 
-  // Search the whole graph on the server, not only the loaded nodes
-  useEffect(() => {
-    const q = searchTerm.trim()
-    if (q.length < 2) { setServerHits([]); return }
-    const t = setTimeout(() => {
-      searchGraphNodes(q).then((r) => setServerHits(r.nodes || [])).catch(() => setServerHits([]))
-    }, 300)
-    return () => clearTimeout(t)
-  }, [searchTerm])
-
   // Bring a node and its neighborhood onto the canvas, even when it is beyond the loaded pages
   const expandNeighborhood = async (id: string) => {
     try {
@@ -782,20 +799,18 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
   }
 
   useEffect(() => {
-    showDraftsRef.current = showDrafts
-    fetchData(true)
-  }, [showDrafts])
-
-  useEffect(() => {
-    if (!autoRefresh) return
-    const timer = setInterval(() => fetchData(false), 4000)
-    return () => clearInterval(timer)
-  }, [autoRefresh])
+    // each poll downloads every Active node and relation: a hidden tab skips it and catches up when shown again
+    const timer = setInterval(() => !document.hidden && fetchData(false), 6000)
+    const onShow = () => !document.hidden && fetchData(false)
+    document.addEventListener('visibilitychange', onShow)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onShow)
+    }
+  }, [])
 
   // Canvas Force Simulation & Render Loop
   useEffect(() => {
-    if (viewMode !== 'visual') return
-
     const canvas = canvasRef.current
     if (!canvas) return
     const ctx = canvas.getContext('2d')
@@ -849,20 +864,20 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
           const i = index.get(n1)!
           for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
             for (const n2 of grid.get(`${gx + ox},${gy + oy}`) ?? []) {
-            if (index.get(n2)! <= i) continue // each pair once
-            const dx = n2.x - n1.x
-            const dy = n2.y - n1.y
-            const distSq = dx * dx + dy * dy || 1
-            const dist = Math.sqrt(distSq)
-            if (dist < CUTOFF) {
-              const force = kRepulsion / distSq
-              const fx = (dx / dist) * force
-              const fy = (dy / dist) * force
-              n1.vx -= fx
-              n1.vy -= fy
-              n2.vx += fx
-              n2.vy += fy
-            }
+              if (index.get(n2)! <= i) continue // each pair once
+              const dx = n2.x - n1.x
+              const dy = n2.y - n1.y
+              const distSq = dx * dx + dy * dy || 1
+              const dist = Math.sqrt(distSq)
+              if (dist < CUTOFF) {
+                const force = kRepulsion / distSq
+                const fx = (dx / dist) * force
+                const fy = (dy / dist) * force
+                n1.vx -= fx
+                n1.vy -= fy
+                n2.vx += fx
+                n2.vy += fy
+              }
             }
           }
         }
@@ -925,26 +940,6 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
       ctx.scale(dpr, dpr)
       ctx.translate(transformRef.current.x, transformRef.current.y)
       ctx.scale(transformRef.current.scale, transformRef.current.scale)
-
-      // Draw background tier guidelines when in hierarchical layout
-      if (layoutMode === 'hierarchical') {
-        ctx.save()
-        TIER_META.forEach((tm) => {
-          ctx.strokeStyle = C.grid
-          ctx.setLineDash([4, 6])
-          ctx.beginPath()
-          ctx.moveTo(30, tm.y - 45)
-          ctx.lineTo(width - 30, tm.y - 45)
-          ctx.stroke()
-
-          ctx.font = 'bold 9.5px JetBrains Mono, monospace'
-          ctx.fillStyle = tm.color + 'aa'
-          ctx.textAlign = 'left'
-          ctx.fillText(tm.title, 40, tm.y - 32)
-        })
-        ctx.restore()
-      }
-
 
       const hovered = hoveredNodeRef.current
       const selected = selectedSimNode
@@ -1025,7 +1020,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
             ctx.fillText(b.title.length > fit ? b.title.slice(0, fit - 1) + '…' : b.title, b.x, b.y - 8 * px)
             ctx.font = `${10 * px}px JetBrains Mono, monospace`
             ctx.fillStyle = C.muted
-            ctx.fillText(`${b.count} node`, b.x, b.y + 10 * px)
+            ctx.fillText(tRef.current('graph.nodeUnit', { count: b.count }), b.x, b.y + 10 * px)
           } else {
             ctx.font = `bold ${11 * px}px JetBrains Mono, monospace`
             ctx.fillText(String(b.count), b.x, b.y)
@@ -1059,16 +1054,16 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
           ctx.globalAlpha = 1 - detail
           ctx.textBaseline = 'middle'
           ctx.font = `600 ${13 * px}px Montserrat, Helvetica, Arial, sans-serif`
-          ctx.fillText('Chưa có relation', zx, zy - 8 * px)
+          ctx.fillText(tRef.current('graph.noRelations'), zx, zy - 8 * px)
           ctx.font = `${10 * px}px JetBrains Mono, monospace`
           ctx.fillStyle = C.muted
-          ctx.fillText(`${zone.count} node`, zx, zy + 10 * px)
+          ctx.fillText(tRef.current('graph.nodeUnit', { count: zone.count }), zx, zy + 10 * px)
         }
         if (detail > 0) {
           ctx.globalAlpha = detail
           ctx.textBaseline = 'top'
           ctx.font = `bold ${10 * px}px JetBrains Mono, monospace`
-          ctx.fillText(`NODE CHƯA CÓ RELATION (${zone.count})`, zx, zone.y + 14 * px)
+          ctx.fillText(tRef.current('graph.noRelationsHeader', { count: zone.count }), zx, zone.y + 14 * px)
         }
         ctx.restore()
         if (groups) bubblesRef.current.push({ x: zx, y: zy, r: Math.max(zone.w, zone.h) / 2, count: zone.count, title: '' })
@@ -1220,7 +1215,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
       isRunning = false
       if (simAnimRef.current) cancelAnimationFrame(simAnimRef.current)
     }
-  }, [viewMode, selectedSimNode, layoutMode, freezeMotion])
+  }, [selectedSimNode, layoutMode, freezeMotion])
 
   // Mouse Handlers: Dragging, Zooming, and Hover Tooltip
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1325,7 +1320,7 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
   // Scroll inside the canvas zooms; a native listener because React's onWheel is passive and cannot stop page scroll
   useEffect(() => {
     const canvas = canvasRef.current
-    if (viewMode !== 'visual' || !canvas) return
+    if (!canvas) return
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
       const rect = canvas.getBoundingClientRect()
@@ -1333,714 +1328,449 @@ export const GraphExplorer: React.FC<GraphExplorerProps> = ({ showToast }) => {
     }
     canvas.addEventListener('wheel', onWheel, { passive: false })
     return () => canvas.removeEventListener('wheel', onWheel)
-  }, [viewMode])
-
-  const resetView = () => {
-    transformRef.current = { x: 0, y: 0, scale: 1 }
-  }
-
-  const shownIds = new Set(nodes.map((n) => n.id))
-  const linkedIds = new Set<string>()
-  relations.forEach((r) => {
-    if (shownIds.has(r.source) && shownIds.has(r.target)) {
-      linkedIds.add(r.source)
-      linkedIds.add(r.target)
-    }
-  })
-  const isolatedCount = nodes.filter((n) => !linkedIds.has(n.id)).length
-
-  const localHits = nodes.filter(
-    (n) =>
-      n.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (n.type && n.type.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (n.keywords && n.keywords.some((k) => k.toLowerCase().includes(searchTerm.toLowerCase())))
-  )
-  // plus matches from the whole graph that are not loaded on the canvas
-  const localIds = new Set(localHits.map((n) => n.id))
-  const filteredNodes = [...localHits, ...serverHits.filter((n) => !localIds.has(n.id))]
+  }, [])
 
   return (
-    <div>
-      {/* Overview Stats Bar */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-          gap: '1rem',
-          marginBottom: '1.25rem',
-        }}
-      >
-        <div className="card" style={{ padding: '0.875rem 1.25rem' }}>
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <Layers size={14} style={{ color: 'var(--primary-text)' }} /> Entity Nodes
-          </div>
-          <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--primary-text)', marginTop: '0.2rem' }}>
-            {nodes.length}
-            {nodeTotal > nodes.length && (
-              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}> / {nodeTotal}</span>
-            )}
-          </div>
+    <div className="graph-canvas-shell">
+      <canvas
+        ref={canvasRef}
+        className="graph-canvas"
+        onMouseDown={handleMouseDown}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+      />
+
+      {/* Floating Top Controls */}
+      <div className="graph-floating-bar">
+        <button
+          className="graph-ctrl-btn"
+          title={t('graph.zoomIn')}
+          onClick={() => handleZoom(1.25)}
+          aria-label={t('graph.zoomIn')}
+        >
+          <ZoomIn size={14} />
+        </button>
+        <button
+          className="graph-ctrl-btn"
+          title={t('graph.zoomOut')}
+          onClick={() => handleZoom(0.8)}
+          aria-label={t('graph.zoomOut')}
+        >
+          <ZoomOut size={14} />
+        </button>
+        <button
+          className="graph-ctrl-btn"
+          title={t('graph.overviewTip')}
+          onClick={fitToOverview}
+        >
+          <Maximize2 size={13} /> {t('graph.overview')}
+        </button>
+        <button
+          className="graph-ctrl-btn"
+          title={t('graph.rearrangeTip')}
+          onClick={() => rebuildSimulation(nodes, relations, layoutMode)}
+        >
+          <RotateCcw size={13} /> {t('graph.rearrange')}
+        </button>
+
+        <span className="graph-ctrl-sep" />
+
+        {/* Layout Selectors */}
+        <div className="graph-ctrl-group">
+          <button
+            className={`graph-ctrl-btn ${layoutMode === 'islands' ? 'active' : ''}`}
+            onClick={() => switchLayout('islands')}
+            title={t('graph.islandsTip')}
+          >
+            <LayoutGrid size={13} /> {t('graph.islands')}
+          </button>
+          <button
+            className={`graph-ctrl-btn ${layoutMode === 'radial' ? 'active' : ''}`}
+            onClick={() => switchLayout('radial')}
+            title={t('graph.radialTip')}
+          >
+            <Disc size={13} /> {t('graph.radial')}
+          </button>
+          <button
+            className={`graph-ctrl-btn ${layoutMode === 'force' ? 'active' : ''}`}
+            onClick={() => switchLayout('force')}
+            title={t('graph.dynamicTip')}
+          >
+            <Compass size={13} /> {t('graph.dynamic')}
+          </button>
         </div>
 
-        <div className="card" style={{ padding: '0.875rem 1.25rem' }}>
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <GitFork size={14} style={{ color: 'var(--warning-text)' }} /> Circular Relation Nodes
-          </div>
-          <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--warning-text)', marginTop: '0.2rem' }}>
-            {relations.length}
-            {relTotal > relations.length && (
-              <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontWeight: 500 }}> / {relTotal}</span>
-            )}
-          </div>
-        </div>
+        <span className="graph-ctrl-sep" />
 
-        <div className="card" style={{ padding: '0.875rem 1.25rem' }}>
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <Layers size={14} style={{ color: 'var(--text-muted)' }} /> Nodes Without Relations
-          </div>
-          <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--text-muted)', marginTop: '0.2rem' }}>
-            {isolatedCount}
-          </div>
-        </div>
+        <button
+          className={`graph-ctrl-btn ${freezeMotion ? '' : 'warn'}`}
+          onClick={toggleMotion}
+          title={freezeMotion ? t('graph.lockedTip') : t('graph.movingTip')}
+        >
+          {freezeMotion ? <Lock size={13} /> : <Unlock size={13} />}
+          {freezeMotion ? t('graph.locked') : t('graph.moving')}
+        </button>
 
-        <div className="card" style={{ padding: '0.875rem 1.25rem' }}>
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <ShieldCheck size={14} style={{ color: 'var(--success-text)' }} /> Verified / Accepted
-          </div>
-          <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--success-text)', marginTop: '0.2rem' }}>
-            {stats?.accepted_drafts ?? stats?.active_nodes ?? 0}
-          </div>
-        </div>
+        <button
+          className="graph-ctrl-btn"
+          onClick={() => fetchData(false)}
+          disabled={loading}
+          title={t('graph.refresh')}
+          aria-label={t('graph.refresh')}
+        >
+          <RefreshCw size={13} className={loading ? 'spinner' : ''} />
+        </button>
 
-        <div className="card" style={{ padding: '0.875rem 1.25rem' }}>
-          <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            <Sparkles size={14} style={{ color: 'var(--purple-text)' }} /> Total In-Flight Drafts
-          </div>
-          <div style={{ fontSize: '1.5rem', fontWeight: 700, color: 'var(--purple-text)', marginTop: '0.2rem' }}>
-            {stats?.total_drafts ?? 0}
-          </div>
-        </div>
+        <span className="graph-ctrl-sep" />
+        <span className="graph-ctrl-meta">
+          {t('graph.counts', { nodes: nodes.length, relations: relations.length })}
+        </span>
       </div>
 
-      {/* Main Workbench Card */}
-      <div className="card">
-        <div className="card-header flex-between">
-          <div className="flex-gap">
-            <Network size={20} style={{ color: 'var(--primary-text)' }} />
-            <div className="card-title">Knowledge Graph Visual Workbench</div>
-            <div className="flex-gap" style={{ marginLeft: '1rem' }}>
-              <button
-                className={`btn btn-sm ${viewMode === 'visual' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setViewMode('visual')}
-              >
-                <Compass size={14} /> Network Graph (Canvas)
-              </button>
-              <button
-                className={`btn btn-sm ${viewMode === 'cards' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setViewMode('cards')}
-              >
-                <Layers size={14} /> Node Cards ({nodes.length})
-              </button>
-              <button
-                className={`btn btn-sm ${viewMode === 'triples' ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={() => setViewMode('triples')}
-              >
-                <GitFork size={14} /> Relations List ({relations.length})
-              </button>
+      {/* Legend overlay */}
+      <div
+        style={{
+          position: 'absolute',
+          bottom: '1rem',
+          left: '1rem',
+          background: 'var(--overlay)',
+          padding: '0.6rem 0.875rem',
+          borderRadius: 8,
+          backdropFilter: 'blur(8px)',
+          border: '1px solid var(--border)',
+          display: 'flex',
+          flexWrap: 'wrap',
+          gap: '0.6rem',
+          maxWidth: '560px',
+          fontSize: '0.75rem',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+          <span style={{ width: 14, height: 2, background: 'var(--warning-text)', borderRadius: 1 }} />
+          <span style={{ color: 'var(--warning-text)', fontWeight: 600 }}>{t('graph.relationLegend')}</span>
+        </div>
+        {Object.entries(TYPE_COLORS)
+          .filter(([k]) => k !== 'relation')
+          .slice(0, 6)
+          .map(([type, color]) => (
+            <div key={type} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+              <span style={{ width: 8, height: 8, borderRadius: '50%', background: color }} />
+              <span style={{ color: 'var(--text-muted)' }}>{type}</span>
             </div>
-          </div>
+          ))}
+      </div>
 
-          <div className="flex-gap">
-            <label
-              title="Drafts are still being verified or committed; they are not graph nodes yet"
-              style={{ fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', color: 'var(--text-muted)' }}
+      {/* HOVER TOOLTIP: Real-Time Details on Hover */}
+      {hoveredSimNode && tooltipPos && (
+        <div
+          style={{
+            position: 'absolute',
+            // pinned top right; left of the inspector sheet (380px) when a node is selected
+            top: '1rem',
+            right: selectedSimNode ? 'calc(380px + 2rem)' : '1rem',
+            maxWidth: '380px',
+            background: 'var(--overlay)',
+            border: `1.5px solid ${hoveredSimNode.color}`,
+            borderRadius: 10,
+            padding: '0.875rem 1rem',
+            boxShadow: 'var(--shadow)',
+            backdropFilter: 'blur(12px)',
+            pointerEvents: 'none',
+            zIndex: 30,
+          }}
+        >
+          {hoveredSimNode.entityData ? (
+            <div>
+              <div className="flex-between" style={{ marginBottom: '0.35rem' }}>
+                <span className="badge" style={{ background: hoveredSimNode.color + '22', color: hoveredSimNode.color, border: `1px solid ${hoveredSimNode.color}55` }}>
+                  {hoveredSimNode.type}
+                </span>
+                <span className="badge badge-green">{hoveredSimNode.entityData.state}</span>
+              </div>
+              <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: '0.4rem' }}>
+                {hoveredSimNode.name}
+              </div>
+
+              {hoveredSimNode.entityData.invariants && hoveredSimNode.entityData.invariants.length > 0 && (
+                <div style={{ marginTop: '0.4rem' }}>
+                  <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--warning-text)', textTransform: 'uppercase' }}>
+                    Invariants / Rules:
+                  </div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--warning-text)' }}>
+                    {hoveredSimNode.entityData.invariants.map((inv, i) => (
+                      <div key={i}>• {inv}</div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Decision Trace in Tooltip */}
+              {hoveredSimNode.entityData.trace && (
+                <div
+                  style={{
+                    marginTop: '0.5rem',
+                    padding: '0.45rem 0.6rem',
+                    background: 'var(--primary-bg)',
+                    borderRadius: 6,
+                    border: '1px solid var(--primary-border)',
+                  }}
+                >
+                  <div className="flex-between" style={{ marginBottom: '0.2rem' }}>
+                    <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--primary-text)' }}>
+                      DECISION TRACE
+                    </span>
+                    <span className="badge badge-green" style={{ fontSize: '0.65rem', padding: '0.1rem 0.35rem' }}>
+                      {hoveredSimNode.entityData.trace.decision}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-main)' }}>
+                    By {hoveredSimNode.entityData.trace.decision_by}
+                    {hoveredSimNode.entityData.trace.precision !== undefined && (
+                      <span style={{ color: 'var(--success-text)', marginLeft: '0.4rem', fontWeight: 600 }}>
+                        (P: {((hoveredSimNode.entityData.trace.precision ?? 1) * 100).toFixed(0)}%, R: {((hoveredSimNode.entityData.trace.recall ?? 1) * 100).toFixed(0)}%)
+                      </span>
+                    )}
+                  </div>
+                  {hoveredSimNode.entityData.trace.evidence_span && (
+                    <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontStyle: 'italic', marginTop: '0.2rem' }}>
+                      Evidence: "{hoveredSimNode.entityData.trace.evidence_span.length > 100 ? hoveredSimNode.entityData.trace.evidence_span.slice(0, 95) + '...' : hoveredSimNode.entityData.trace.evidence_span}"
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {hoveredSimNode.entityData.facts && hoveredSimNode.entityData.facts.length > 0 && (
+                <div style={{ marginTop: '0.4rem' }}>
+                  <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--primary-text)', textTransform: 'uppercase' }}>
+                    Facts:
+                  </div>
+                  <div style={{ fontSize: '0.75rem', color: 'var(--text-main)', fontStyle: 'italic' }}>
+                    "{hoveredSimNode.entityData.facts[0]}"
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      {/* Side Inspector Sheet for Selected Node */}
+      {selectedSimNode && (
+        <div
+          style={{
+            position: 'absolute',
+            top: '1rem',
+            right: '1rem',
+            bottom: '1rem',
+            width: '380px',
+            background: 'var(--overlay)',
+            borderRadius: 10,
+            border: '1px solid var(--border)',
+            boxShadow: 'var(--shadow)',
+            backdropFilter: 'blur(12px)',
+            display: 'flex',
+            flexDirection: 'column',
+            zIndex: 20,
+          }}
+        >
+          <div
+            style={{
+              padding: '1rem',
+              borderBottom: '1px solid var(--border)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+            }}
+          >
+            <div>
+              <span className="badge" style={{ background: selectedSimNode.color + '22', color: selectedSimNode.color, border: `1px solid ${selectedSimNode.color}55` }}>
+                {selectedSimNode.type}
+              </span>
+              <span className="badge badge-green" style={{ marginLeft: '0.4rem' }}>
+                {selectedSimNode.entityData?.state}
+              </span>
+            </div>
+            <button
+              className="btn btn-secondary btn-sm"
+              style={{ padding: '0.2rem 0.5rem', marginLeft: 'auto', marginRight: '0.4rem' }}
+              title={t('graph.neighborsTip')}
+              onClick={() => expandNeighborhood(selectedSimNode.id)}
             >
-              <input type="checkbox" checked={showDrafts} onChange={(e) => setShowDrafts(e.target.checked)} />
-              Show drafts
-            </label>
-            <label style={{ fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.4rem', cursor: 'pointer', color: 'var(--text-muted)' }}>
-              <input
-                type="checkbox"
-                checked={autoRefresh}
-                onChange={(e) => setAutoRefresh(e.target.checked)}
-              />
-              Live Polling (4s)
-            </label>
-
-            <button className="btn btn-secondary btn-sm" onClick={() => fetchData(false)} disabled={loading}>
-              <RefreshCw size={14} className={loading ? 'spinner' : ''} /> Refresh
+              <Network size={14} /> {t('graph.neighbors')}
+            </button>
+            <button
+              className="btn btn-secondary btn-sm"
+              style={{ padding: '0.2rem 0.4rem' }}
+              onClick={() => setSelectedSimNode(null)}
+            >
+              <X size={14} />
             </button>
           </div>
-        </div>
 
-        <div className="card-body" style={{ padding: viewMode === 'visual' ? 0 : '1.5rem', position: 'relative' }}>
-          {viewMode === 'visual' ? (
-            <div style={{ position: 'relative', width: '100%', height: '740px', background: 'var(--g-bg)', overflow: 'hidden' }}>
-              <canvas
-                ref={canvasRef}
-                width={1400}
-                height={740}
-                style={{ width: '100%', height: '100%', display: 'block' }}
-                onMouseDown={handleMouseDown}
-                onMouseMove={handleMouseMove}
-                onMouseUp={handleMouseUp}
-              />
+          <div style={{ padding: '1rem', overflowY: 'auto', flex: 1 }}>
+            <h3 style={{ fontSize: '1.15rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: '0.4rem' }}>
+              {selectedSimNode.name}
+            </h3>
 
-              {/* Floating Top Controls */}
-              <div
-                style={{
-                  position: 'absolute',
-                  top: '1rem',
-                  left: '1rem',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.45rem',
-                  background: 'var(--overlay)',
-                  padding: '0.4rem 0.65rem',
-                  borderRadius: 8,
-                  backdropFilter: 'blur(8px)',
-                  border: '1px solid var(--border)',
-                  zIndex: 10,
-                }}
-              >
-                <button
-                  className="btn btn-secondary btn-sm"
-                  style={{ padding: '0.2rem 0.45rem' }}
-                  title="Zoom In"
-                  onClick={() => handleZoom(1.25)}
-                >
-                  <ZoomIn size={13} />
-                </button>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  style={{ padding: '0.2rem 0.45rem' }}
-                  title="Zoom Out"
-                  onClick={() => handleZoom(0.8)}
-                >
-                  <ZoomOut size={13} />
-                </button>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  style={{ padding: '0.2rem 0.45rem' }}
-                  title="Center View"
-                  onClick={resetView}
-                >
-                  <Minimize2 size={13} /> Center
-                </button>
-                <button
-                  className="btn btn-secondary btn-sm"
-                  style={{ padding: '0.2rem 0.45rem' }}
-                  title="Tính lại vị trí của mọi node theo bố cục đang chọn. Khi đang build, node mới chỉ được thêm vào, các node cũ giữ nguyên chỗ."
-                  onClick={() => rebuildSimulation(nodes, relations, layoutMode)}
-                >
-                  <RotateCcw size={13} /> Sắp xếp lại
-                </button>
-
-                <span style={{ borderLeft: '1px solid var(--border)', height: '16px', margin: '0 0.2rem' }} />
-
-                {/* Layout Selectors */}
-                <div style={{ display: 'flex', gap: '0.25rem' }}>
-                  <button
-                    className={`btn btn-sm ${layoutMode === 'hierarchical' ? 'btn-primary' : 'btn-secondary'}`}
-                    style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
-                    onClick={() => switchLayout('hierarchical')}
-                    title="Bố cục phân tầng 5 cấp ngăn nắp theo thứ tự"
-                  >
-                    <ListTree size={12} /> Phân tầng thứ tự
-                  </button>
-                  <button
-                    className={`btn btn-sm ${layoutMode === 'islands' ? 'btn-primary' : 'btn-secondary'}`}
-                    style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
-                    onClick={() => switchLayout('islands')}
-                    title="Tách đồ thị thành các đảo (cụm node liên kết dày)"
-                  >
-                    <LayoutGrid size={12} /> Đảo
-                  </button>
-                  <button
-                    className={`btn btn-sm ${layoutMode === 'radial' ? 'btn-primary' : 'btn-secondary'}`}
-                    style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
-                    onClick={() => switchLayout('radial')}
-                    title="Bố cục vòng đồng tâm"
-                  >
-                    <Disc size={12} /> Đồng tâm
-                  </button>
-                </div>
-
-                <span style={{ borderLeft: '1px solid var(--border)', height: '16px', margin: '0 0.2rem' }} />
-
-                {/* Freeze / Motion Lock Button */}
-                <button
-                  className={`btn btn-sm ${freezeMotion ? 'btn-secondary' : 'btn-warning'}`}
-                  style={{ padding: '0.2rem 0.5rem', fontSize: '0.75rem' }}
-                  onClick={toggleMotion}
-                  title="Cố định vị trí để các nút không chạy lộn xộn"
-                >
-                  {freezeMotion ? <Lock size={12} style={{ color: 'var(--success-text)' }} /> : <Unlock size={12} style={{ color: 'var(--warning-text)' }} />}
-                  {freezeMotion ? 'Cố định (Không chạy lộn xộn)' : 'Đang chuyển động'}
-                </button>
-
-                <span style={{ borderLeft: '1px solid var(--border)', height: '16px', margin: '0 0.2rem' }} />
-                <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                  {nodes.length} nodes · {relations.length} relations
-                </span>
-              </div>
-
-              {/* Legend overlay */}
-              <div
-                style={{
-                  position: 'absolute',
-                  bottom: '1rem',
-                  left: '1rem',
-                  background: 'var(--overlay)',
-                  padding: '0.6rem 0.875rem',
-                  borderRadius: 8,
-                  backdropFilter: 'blur(8px)',
-                  border: '1px solid var(--border)',
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  gap: '0.6rem',
-                  maxWidth: '560px',
-                  fontSize: '0.75rem',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                  <span style={{ width: 14, height: 2, background: 'var(--warning-text)', borderRadius: 1 }} />
-                  <span style={{ color: 'var(--warning-text)', fontWeight: 600 }}>Relation (nhãn trên cạnh)</span>
-                </div>
-                {Object.entries(TYPE_COLORS)
-                  .filter(([k]) => k !== 'relation')
-                  .slice(0, 6)
-                  .map(([type, color]) => (
-                    <div key={type} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                      <span style={{ width: 8, height: 8, borderRadius: '50%', background: color }} />
-                      <span style={{ color: 'var(--text-muted)' }}>{type}</span>
-                    </div>
-                  ))}
-              </div>
-
-              {/* HOVER TOOLTIP: Real-Time Details on Hover */}
-              {hoveredSimNode && tooltipPos && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    // pinned top right; left of the inspector sheet (380px) when a node is selected
-                    top: '1rem',
-                    right: selectedSimNode ? 'calc(380px + 2rem)' : '1rem',
-                    maxWidth: '380px',
-                    background: 'var(--overlay)',
-                    border: `1.5px solid ${hoveredSimNode.color}`,
-                    borderRadius: 10,
-                    padding: '0.875rem 1rem',
-                    boxShadow: 'var(--shadow)',
-                    backdropFilter: 'blur(12px)',
-                    pointerEvents: 'none',
-                    zIndex: 30,
-                  }}
-                >
-                  {hoveredSimNode.entityData ? (
-                    <div>
-                      <div className="flex-between" style={{ marginBottom: '0.35rem' }}>
-                        <span className="badge" style={{ background: hoveredSimNode.color + '22', color: hoveredSimNode.color, border: `1px solid ${hoveredSimNode.color}55` }}>
-                          {hoveredSimNode.type}
-                        </span>
-                        <span className="badge badge-green">{hoveredSimNode.entityData.state}</span>
-                      </div>
-                      <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: '0.4rem' }}>
-                        {hoveredSimNode.name}
-                      </div>
-
-                      {hoveredSimNode.entityData.invariants && hoveredSimNode.entityData.invariants.length > 0 && (
-                        <div style={{ marginTop: '0.4rem' }}>
-                          <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--warning-text)', textTransform: 'uppercase' }}>
-                            Invariants / Rules:
-                          </div>
-                          <div style={{ fontSize: '0.75rem', color: 'var(--warning-text)' }}>
-                            {hoveredSimNode.entityData.invariants.map((inv, i) => (
-                              <div key={i}>• {inv}</div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Decision Trace in Tooltip */}
-                      {hoveredSimNode.entityData.trace && (
-                        <div
-                          style={{
-                            marginTop: '0.5rem',
-                            padding: '0.45rem 0.6rem',
-                            background: 'var(--primary-bg)',
-                            borderRadius: 6,
-                            border: '1px solid var(--primary-border)',
-                          }}
-                        >
-                          <div className="flex-between" style={{ marginBottom: '0.2rem' }}>
-                            <span style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--primary-text)' }}>
-                              DECISION TRACE
-                            </span>
-                            <span className="badge badge-green" style={{ fontSize: '0.65rem', padding: '0.1rem 0.35rem' }}>
-                              {hoveredSimNode.entityData.trace.decision}
-                            </span>
-                          </div>
-                          <div style={{ fontSize: '0.75rem', color: 'var(--text-main)' }}>
-                            By {hoveredSimNode.entityData.trace.decision_by}
-                            {hoveredSimNode.entityData.trace.precision !== undefined && (
-                              <span style={{ color: 'var(--success-text)', marginLeft: '0.4rem', fontWeight: 600 }}>
-                                (P: {((hoveredSimNode.entityData.trace.precision ?? 1) * 100).toFixed(0)}%, R: {((hoveredSimNode.entityData.trace.recall ?? 1) * 100).toFixed(0)}%)
-                              </span>
-                            )}
-                          </div>
-                          {hoveredSimNode.entityData.trace.evidence_span && (
-                            <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontStyle: 'italic', marginTop: '0.2rem' }}>
-                              Evidence: "{hoveredSimNode.entityData.trace.evidence_span.length > 100 ? hoveredSimNode.entityData.trace.evidence_span.slice(0, 95) + '...' : hoveredSimNode.entityData.trace.evidence_span}"
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {hoveredSimNode.entityData.facts && hoveredSimNode.entityData.facts.length > 0 && (
-                        <div style={{ marginTop: '0.4rem' }}>
-                          <div style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--primary-text)', textTransform: 'uppercase' }}>
-                            Facts:
-                          </div>
-                          <div style={{ fontSize: '0.75rem', color: 'var(--text-main)', fontStyle: 'italic' }}>
-                            "{hoveredSimNode.entityData.facts[0]}"
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ) : null}
-                </div>
-              )}
-
-              {/* Side Inspector Sheet for Selected Node */}
-              {selectedSimNode && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: '1rem',
-                    right: '1rem',
-                    bottom: '1rem',
-                    width: '380px',
-                    background: 'var(--overlay)',
-                    borderRadius: 10,
-                    border: '1px solid var(--border)',
-                    boxShadow: 'var(--shadow)',
-                    backdropFilter: 'blur(12px)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    zIndex: 20,
-                  }}
-                >
+            {selectedSimNode.entityData ? (
+              <div>
+                {/* DECISION TRACING & AUDIT TRAIL */}
+                {selectedSimNode.entityData.trace && (
                   <div
                     style={{
-                      padding: '1rem',
-                      borderBottom: '1px solid var(--border)',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                    }}
-                  >
-                    <div>
-                      <span className="badge" style={{ background: selectedSimNode.color + '22', color: selectedSimNode.color, border: `1px solid ${selectedSimNode.color}55` }}>
-                        {selectedSimNode.type}
-                      </span>
-                      <span className="badge badge-green" style={{ marginLeft: '0.4rem' }}>
-                        {selectedSimNode.entityData?.state}
-                      </span>
-                    </div>
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      style={{ padding: '0.2rem 0.5rem', marginLeft: 'auto', marginRight: '0.4rem' }}
-                      title="Load this node's neighbors onto the canvas"
-                      onClick={() => expandNeighborhood(selectedSimNode.id)}
-                    >
-                      <Network size={14} /> Neighbors
-                    </button>
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      style={{ padding: '0.2rem 0.4rem' }}
-                      onClick={() => setSelectedSimNode(null)}
-                    >
-                      <X size={14} />
-                    </button>
-                  </div>
-
-                  <div style={{ padding: '1rem', overflowY: 'auto', flex: 1 }}>
-                    <h3 style={{ fontSize: '1.15rem', fontWeight: 700, color: 'var(--text-main)', marginBottom: '0.4rem' }}>
-                      {selectedSimNode.name}
-                    </h3>
-
-                    {selectedSimNode.entityData ? (
-                      <div>
-                        {/* DECISION TRACING & AUDIT TRAIL */}
-                        {selectedSimNode.entityData.trace && (
-                          <div
-                            style={{
-                              marginBottom: '1.25rem',
-                              background: 'var(--bg-input)',
-                              border: '1px solid var(--primary-border)',
-                              borderRadius: 8,
-                              padding: '0.875rem',
-                            }}
-                          >
-                            <div className="flex-between" style={{ marginBottom: '0.5rem' }}>
-                              <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary-text)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                                Decision Tracing & Audit Trail
-                              </span>
-                              <span className="badge badge-green">
-                                {selectedSimNode.entityData.trace.decision}
-                              </span>
-                            </div>
-
-                            <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
-                              Decision Maker: <strong style={{ color: 'var(--text-main)' }}>{selectedSimNode.entityData.trace.decision_by}</strong>
-                            </div>
-
-                            {selectedSimNode.entityData.trace.precision !== undefined && (
-                              <div
-                                style={{
-                                  display: 'grid',
-                                  gridTemplateColumns: '1fr 1fr',
-                                  gap: '0.5rem',
-                                  background: 'var(--bg-card)',
-                                  padding: '0.5rem',
-                                  borderRadius: 6,
-                                  fontSize: '0.75rem',
-                                  marginBottom: '0.6rem',
-                                  textAlign: 'center',
-                                }}
-                              >
-                                <div>
-                                  <div style={{ color: 'var(--text-dim)' }}>BERTScore Precision</div>
-                                  <div style={{ fontWeight: 700, color: 'var(--success-text)', fontSize: '0.9rem' }}>
-                                    {(selectedSimNode.entityData.trace.precision * 100).toFixed(1)}%
-                                  </div>
-                                </div>
-                                <div>
-                                  <div style={{ color: 'var(--text-dim)' }}>BERTScore Recall</div>
-                                  <div style={{ fontWeight: 700, color: 'var(--primary-text)', fontSize: '0.9rem' }}>
-                                    {((selectedSimNode.entityData.trace.recall ?? 1) * 100).toFixed(1)}%
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-
-                            {selectedSimNode.entityData.trace.evidence_span && (
-                              <div style={{ marginTop: '0.5rem' }}>
-                                <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--primary-text)', marginBottom: '0.2rem' }}>
-                                  Grounding Evidence Span (from document):
-                                </div>
-                                <div
-                                  style={{
-                                    fontSize: '0.75rem',
-                                    color: 'var(--text-main)',
-                                    fontStyle: 'italic',
-                                    background: 'var(--bg-input)',
-                                    padding: '0.4rem 0.6rem',
-                                    borderRadius: 4,
-                                    borderLeft: '2px solid var(--primary)',
-                                  }}
-                                >
-                                  "{selectedSimNode.entityData.trace.evidence_span}"
-                                </div>
-                              </div>
-                            )}
-
-                            {selectedSimNode.entityData.trace.history && selectedSimNode.entityData.trace.history.length > 1 && (
-                              <div style={{ marginTop: '0.75rem', borderTop: '1px solid var(--border)', paddingTop: '0.5rem' }}>
-                                <div style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--warning-text)', marginBottom: '0.3rem' }}>
-                                  Revision History ({selectedSimNode.entityData.trace.history.length} attempts):
-                                </div>
-                                {selectedSimNode.entityData.trace.history.map((h, hi) => (
-                                  <div key={hi} style={{ fontSize: '0.7rem', color: 'var(--text-main)', marginBottom: '0.25rem' }}>
-                                    • Attempt {h.attempt}: {h.critique ? `Critique: ${h.critique}` : 'Accepted'}
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {selectedSimNode.entityData.invariants && selectedSimNode.entityData.invariants.length > 0 && (
-                          <div style={{ marginBottom: '1rem' }}>
-                            <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--warning-text)', marginBottom: '0.35rem', textTransform: 'uppercase' }}>
-                              Invariants / Rules
-                            </div>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
-                              {selectedSimNode.entityData.invariants.map((inv, i) => (
-                                <div
-                                  key={i}
-                                  style={{
-                                    background: 'var(--warning-bg)',
-                                    border: '1px solid var(--warning-border)',
-                                    borderRadius: 6,
-                                    padding: '0.4rem 0.6rem',
-                                    fontSize: '0.8rem',
-                                    color: 'var(--warning-text)',
-                                  }}
-                                >
-                                  • {inv}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {selectedSimNode.entityData.facts && selectedSimNode.entityData.facts.length > 0 && (
-                          <div style={{ marginBottom: '1rem' }}>
-                            <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary-text)', marginBottom: '0.35rem', textTransform: 'uppercase' }}>
-                              Verified Provenance Facts
-                            </div>
-                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                              {selectedSimNode.entityData.facts.map((f, i) => (
-                                <div
-                                  key={i}
-                                  style={{
-                                    background: 'var(--bg-input)',
-                                    borderLeft: '3px solid var(--primary)',
-                                    borderRadius: '0 6px 6px 0',
-                                    padding: '0.4rem 0.6rem',
-                                    fontSize: '0.8rem',
-                                  }}
-                                >
-                                  {f}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {selectedSimNode.entityData.keywords && selectedSimNode.entityData.keywords.length > 0 && (
-                          <div>
-                            <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '0.35rem', textTransform: 'uppercase' }}>
-                              Keywords
-                            </div>
-                            <div>
-                              {selectedSimNode.entityData.keywords.map((k, i) => (
-                                <span key={i} className="tag-pill">
-                                  {k}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : viewMode === 'cards' ? (
-            <div>
-              <div style={{ marginBottom: '1.25rem', position: 'relative' }}>
-                <Search
-                  size={16}
-                  style={{ position: 'absolute', left: '0.875rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-dim)' }}
-                />
-                <input
-                  type="text"
-                  className="input"
-                  style={{ paddingLeft: '2.5rem' }}
-                  placeholder="Filter nodes by name, type, or keyword..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                />
-              </div>
-
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))',
-                  gap: '1.25rem',
-                }}
-              >
-                {filteredNodes.map((n) => (
-                  <div
-                    key={n.id}
-                    onClick={() => {
-                      const sim = simNodesRef.current.find((s) => s.id === n.id)
-                      if (sim) setSelectedSimNode(sim)
-                      else expandNeighborhood(n.id) // not loaded yet: bring it and its neighbors in
-                      setViewMode('visual')
-                    }}
-                    style={{
-                      background: 'var(--bg-card)',
-                      border: '1px solid var(--border)',
+                      marginBottom: '1.25rem',
+                      background: 'var(--bg-input)',
+                      border: '1px solid var(--primary-border)',
                       borderRadius: 8,
-                      padding: '1.25rem',
-                      cursor: 'pointer',
+                      padding: '0.875rem',
                     }}
                   >
                     <div className="flex-between" style={{ marginBottom: '0.5rem' }}>
-                      <span style={{ fontWeight: 700, fontSize: '1.05rem', color: 'var(--primary-text)' }}>
-                        {n.name}
+                      <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary-text)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                        {t('graph.decisionTrace')}
                       </span>
-                      <div style={{ display: 'flex', gap: '0.35rem' }}>
-                        <span className="badge badge-purple">{n.type}</span>
-                        <span className="badge badge-green">{n.state}</span>
+                      <span className="badge badge-green">
+                        {selectedSimNode.entityData.trace.decision}
+                      </span>
+                    </div>
+
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginBottom: '0.5rem' }}>
+                      {t('graph.decisionMaker')} <strong style={{ color: 'var(--text-main)' }}>{selectedSimNode.entityData.trace.decision_by}</strong>
+                    </div>
+
+                    {selectedSimNode.entityData.trace.precision !== undefined && (
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: '1fr 1fr',
+                          gap: '0.5rem',
+                          background: 'var(--bg-card)',
+                          padding: '0.5rem',
+                          borderRadius: 6,
+                          fontSize: '0.75rem',
+                          marginBottom: '0.6rem',
+                          textAlign: 'center',
+                        }}
+                      >
+                        <div>
+                          <div style={{ color: 'var(--text-dim)' }}>BERTScore Precision</div>
+                          <div style={{ fontWeight: 700, color: 'var(--success-text)', fontSize: '0.9rem' }}>
+                            {(selectedSimNode.entityData.trace.precision * 100).toFixed(1)}%
+                          </div>
+                        </div>
+                        <div>
+                          <div style={{ color: 'var(--text-dim)' }}>BERTScore Recall</div>
+                          <div style={{ fontWeight: 700, color: 'var(--primary-text)', fontSize: '0.9rem' }}>
+                            {((selectedSimNode.entityData.trace.recall ?? 1) * 100).toFixed(1)}%
+                          </div>
+                        </div>
                       </div>
-                    </div>
+                    )}
 
-                    <div style={{ fontSize: '0.75rem', fontFamily: 'var(--font-mono)', color: 'var(--text-dim)', marginBottom: '0.75rem' }}>
-                      ID: {n.id}
-                    </div>
+                    {selectedSimNode.entityData.trace.evidence_span && (
+                      <div style={{ marginTop: '0.5rem' }}>
+                        <div style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--primary-text)', marginBottom: '0.2rem' }}>
+                          {t('graph.groundingEvidence')}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: '0.75rem',
+                            color: 'var(--text-main)',
+                            fontStyle: 'italic',
+                            background: 'var(--bg-input)',
+                            padding: '0.4rem 0.6rem',
+                            borderRadius: 4,
+                            borderLeft: '2px solid var(--primary)',
+                          }}
+                        >
+                          "{selectedSimNode.entityData.trace.evidence_span}"
+                        </div>
+                      </div>
+                    )}
 
-                    {n.invariants && n.invariants.length > 0 && (
-                      <div style={{ marginBottom: '0.75rem' }}>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--warning-text)', fontWeight: 600 }}>
-                          Rules / Invariants:
-                        </span>
-                        {n.invariants.map((inv, ii) => (
-                          <div key={ii} style={{ fontSize: '0.8rem', color: 'var(--warning-text)', paddingLeft: '0.5rem' }}>
-                            • {inv}
+                    {selectedSimNode.entityData.trace.history && selectedSimNode.entityData.trace.history.length > 1 && (
+                      <div style={{ marginTop: '0.75rem', borderTop: '1px solid var(--border)', paddingTop: '0.5rem' }}>
+                        <div style={{ fontSize: '0.7rem', fontWeight: 600, color: 'var(--warning-text)', marginBottom: '0.3rem' }}>
+                          {t('graph.revisionHistory', { count: selectedSimNode.entityData.trace.history.length })}
+                        </div>
+                        {selectedSimNode.entityData.trace.history.map((h, hi) => (
+                          <div key={hi} style={{ fontSize: '0.7rem', color: 'var(--text-main)', marginBottom: '0.25rem' }}>
+                            • Attempt {h.attempt}: {h.critique ? `Critique: ${h.critique}` : 'Accepted'}
                           </div>
                         ))}
                       </div>
                     )}
                   </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                {relations.map((rel) => (
-                  <div
-                    key={rel.id}
-                    style={{
-                      background: 'var(--bg-card)',
-                      border: '1px solid var(--border)',
-                      borderRadius: 8,
-                      padding: '1rem 1.25rem',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flex: 1 }}>
-                      <span style={{ fontWeight: 600, color: 'var(--primary-text)', fontSize: '0.95rem' }}>
-                        {rel.source_name}
-                      </span>
+                )}
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--warning-text)' }}>
-                        <span style={{ height: 1, width: 30, background: 'var(--warning-text)' }}></span>
-                        <span className="badge badge-yellow">{rel.type}</span>
-                        <span>→</span>
-                      </div>
-
-                      <span style={{ fontWeight: 600, color: 'var(--success-text)', fontSize: '0.95rem' }}>
-                        {rel.target_name}
-                      </span>
+                {selectedSimNode.entityData.invariants && selectedSimNode.entityData.invariants.length > 0 && (
+                  <div style={{ marginBottom: '1rem' }}>
+                    <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--warning-text)', marginBottom: '0.35rem', textTransform: 'uppercase' }}>
+                      {t('graph.invariants')}
                     </div>
-
-                    <span className="badge badge-blue">{rel.state}</span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+                      {selectedSimNode.entityData.invariants.map((inv, i) => (
+                        <div
+                          key={i}
+                          style={{
+                            background: 'var(--warning-bg)',
+                            border: '1px solid var(--warning-border)',
+                            borderRadius: 6,
+                            padding: '0.4rem 0.6rem',
+                            fontSize: '0.8rem',
+                            color: 'var(--warning-text)',
+                          }}
+                        >
+                          • {inv}
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                ))}
+                )}
+
+                {selectedSimNode.entityData.facts && selectedSimNode.entityData.facts.length > 0 && (
+                  <div style={{ marginBottom: '1rem' }}>
+                    <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--primary-text)', marginBottom: '0.35rem', textTransform: 'uppercase' }}>
+                      {t('graph.facts')}
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                      {selectedSimNode.entityData.facts.map((f, i) => (
+                        <div
+                          key={i}
+                          style={{
+                            background: 'var(--bg-input)',
+                            borderLeft: '3px solid var(--primary)',
+                            borderRadius: '0 6px 6px 0',
+                            padding: '0.4rem 0.6rem',
+                            fontSize: '0.8rem',
+                          }}
+                        >
+                          {f}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {selectedSimNode.entityData.keywords && selectedSimNode.entityData.keywords.length > 0 && (
+                  <div>
+                    <div style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-muted)', marginBottom: '0.35rem', textTransform: 'uppercase' }}>
+                      {t('graph.keywords')}
+                    </div>
+                    <div>
+                      {selectedSimNode.entityData.keywords.map((k, i) => (
+                        <span key={i} className="tag-pill">
+                          {k}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            ) : null}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }

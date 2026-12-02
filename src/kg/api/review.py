@@ -1,13 +1,14 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 
+from kg.api.auth import require_admin
 from kg.construction.application.review_held_out import approve_held_out, discard_held_out
 from kg.construction.infrastructure.sql_repositories import SqlConstructionUnitOfWork
 from kg.construction.public import ConstructionQueries
 
-router = APIRouter(prefix="/review")
+router = APIRouter(prefix="/review", dependencies=[Depends(require_admin)])
 
 
 class Approval(BaseModel):

@@ -80,6 +80,17 @@ class NodeDraft:
             self.state = "Rejected"
             self._emit("NodeDraftRejected", attempt=attempt, critique=critique)
 
+    # C7 shortcut: an Active node of the same name and type exists, so Agent 2 is skipped and the draft joins
+    # that node. Its facts cite the passages it was drafted from (its scope), not a span Agent 2 checked.
+    def accept_known(self, attempt: int, node_id: str) -> None:
+        self.check_verifiable(attempt)
+        if not self.scope:
+            raise Rejected("no scope to cite")
+        span = {"passage_ids": list(self.scope), "text": ""}
+        self.attempts[-1].update(span=span, critique=None, known_node_id=node_id)
+        self.state = "Accepted"
+        self._emit("NodeDraftAccepted", **self._commit_data(span, "agent"), known_node_id=node_id)
+
     # C8
     def check_revisable(self) -> None:
         if self.state != "Rejected":

@@ -1,7 +1,5 @@
 """Verify: code checks only the shape and the quotes of the agent's tree, never the comparison."""
 
-import pytest
-from pydantic import ValidationError
 
 from kg.api.chat import Reply, VerifyResult, quote_problems, verify_mismatch
 from kg.api import verify as agent4

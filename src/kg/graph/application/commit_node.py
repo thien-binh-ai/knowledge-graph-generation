@@ -21,6 +21,10 @@ def commit_node(uow: GraphUnitOfWork, embedder: Embedder, judge: SameNodeJudge, 
     other confirmed Active root is merged into it: they are all the same concept (union).
     """
     facts = facts_from(event["facts"], event["document_id"], event["version"], event["passage_ids"])
+    if event.get("known_node_id"):  # the draft matched an Active node by name and type: join it, no judge call
+        root = _join_known(uow, embedder, event, facts)
+        if root is not None:
+            return root
     candidate = {k: event[k] for k in ("name", "type", "facts", "keywords", "invariants")}
     probe = embedder.embed([f"{event['name']}: " + " ".join(event["facts"])])[0]
     # The judge's LLM calls run with no lock held, so commits of different drafts judge in parallel. The writes
@@ -42,6 +46,26 @@ def commit_node(uow: GraphUnitOfWork, embedder: Embedder, judge: SameNodeJudge, 
 
 
 COMMIT_RETRIES = 5
+
+
+def _join_known(uow, embedder, event, facts) -> str | None:
+    """Absorb the draft into the node it matched by name (or that node's root, if it was merged since).
+    None when that root is no longer Active: the draft then goes through the judge like any other."""
+    with uow:
+        if uow.nodes.committed(event["draft_id"]):
+            raise Rejected("draft already committed")  # D6
+        root = uow.nodes.get(uow.nodes.find(event["known_node_id"]))
+        if root is None or root.state != "Active":
+            return None
+        if facts:
+            root.absorb(event["draft_id"], event["name"], facts, event["keywords"], event["invariants"],
+                        event["verification"])
+            root.embedding, root.facts_embedding = embedder.embed([root.embedding_text(), root.facts_text()])
+        else:  # a mention: absorb() rejects an empty draft, which left it uncommitted and its edges Proposed
+            root.absorb_mention(event["draft_id"], event["name"], event["keywords"], event["invariants"])
+        uow.nodes.save(root)
+        uow.nodes.mark_committed(event["draft_id"], root.id)
+        return root.id
 
 
 def _fresh(judged: dict, n: KnowledgeNode) -> bool:

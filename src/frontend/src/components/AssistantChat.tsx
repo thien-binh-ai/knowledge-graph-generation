@@ -95,7 +95,7 @@ const Steps: React.FC<{ actions: ChatAction[]; open: number | null; setOpen: (s:
       {actions.map((a) => (
         <li key={a.step} className={a.error ? 'agent-step agent-step-error' : 'agent-step'}>
           <button className="agent-step-head" onClick={() => setOpen(open === a.step ? null : a.step)}
-                  aria-expanded={open === a.step}>
+            aria-expanded={open === a.step}>
             {open === a.step ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             <Wrench size={12} />
             <code>{a.tool}</code>
@@ -202,10 +202,10 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ showToast }) => {
       </div>
 
       <form className="composer" onSubmit={(e) => { e.preventDefault(); send(input) }}>
-        <input ref={picker} type="file" hidden accept=".txt,.md,.pdf"
-               onChange={(e) => { setFile(e.target.files?.[0] ?? null); e.target.value = '' }} />
+        <input ref={picker} type="file" hidden accept=".txt,.md,.pdf,.doc,.docx"
+          onChange={(e) => { setFile(e.target.files?.[0] ?? null); e.target.value = '' }} />
         <button type="button" className="icon-btn" onClick={() => picker.current?.click()} aria-label="Attach a document"
-                title="Attach a document">
+          title="Attach a document">
           <Paperclip size={16} />
         </button>
         {file && (
@@ -215,8 +215,8 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ showToast }) => {
           </span>
         )}
         <textarea rows={1} value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={onKeyDown}
-                  placeholder={file ? 'Say what to do with the file…' : 'Ask a question, or attach a document to add it…'}
-                  aria-label="Message" />
+          placeholder={file ? 'Say what to do with the file…' : 'Ask a question, or attach a document to add it…'}
+          aria-label="Message" />
         <button type="submit" className="send" disabled={!input.trim() || sending} aria-label="Send">
           {sending ? <RefreshCw size={16} className="spinner" /> : <ArrowUp size={16} />}
         </button>

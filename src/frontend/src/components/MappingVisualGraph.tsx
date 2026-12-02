@@ -93,11 +93,11 @@ export const MappingVisualGraph: React.FC<MappingVisualGraphProps> = ({ request 
 
       try {
         const [nodeRes, relRes] = await Promise.all([
-          getGraphNodes('all'),
+          getGraphNodes('Active'),
           getGraphRelations(),
         ])
         modelNodes = nodeRes.nodes || []
-        modelRelations = relRes.relations || []
+        modelRelations = (relRes.relations || []).filter((r) => r.state !== 'Retired')
       } catch (err) {
         console.warn('Failed to fetch full model graph for mapping tracing', err)
       }

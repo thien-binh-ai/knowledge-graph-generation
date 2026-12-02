@@ -111,3 +111,23 @@ export interface ChatTurn {
   sources?: string[] // node names the answer cites
   pending?: boolean
 }
+
+export interface ConversationSummary {
+  id: string
+  user_id: string
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export interface Conversation extends ConversationSummary {
+  turns: ChatTurn[]
+}
+
+export type AuthRole = 'ADMIN' | 'USER'
+
+export interface AuthUser {
+  id: string
+  username: string
+  role: AuthRole
+}

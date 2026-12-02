@@ -14,6 +14,8 @@ from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import text
 
+from kg.api import auth as auth_mod
+from kg.api import conversations as conv_store
 from kg.api import documents
 from kg.api.verify_result import Branch, Leaf, VerifyResult, quote_problems  # noqa: F401  (tests import them here)
 from kg.construction.domain.edge_checks import normalize
@@ -47,11 +49,35 @@ FILLER = {
            "thi", "cung", "deu", "dat", "chi", "toi", "da", "mot", "cac", "nhung", "ve", "cho"},
 }
 _VI_LETTERS = set("ăâđêôơưàảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíịòỏõóọồổỗốộờởỡớợùủũúụừửữứựỳỷỹýỵ")
+# Vietnamese typed without accents ("tai sao bi loi"): words that are Vietnamese and not English. Words shared
+# with English ("the", "can", "do", "a", "em", "an") are left out so an English question never matches.
+_VI_WORDS = {
+    "khong", "ko", "duoc", "dc", "gi", "nao", "sao", "vay", "roi", "chua", "dang", "nhe", "nha", "oi",
+    "toi", "minh", "ban", "anh", "chi", "cua", "cho", "voi", "nhu", "nhung", "va", "hay", "hoac", "thi", "la",
+    "co", "phai", "muon", "hoi", "giup", "lam", "bao", "nhieu", "het", "bi", "se", "da", "nay", "kia",
+    "hoc", "bong", "sinh", "vien", "diem", "truong", "quy", "dinh", "dieu", "kien", "ky", "nam", "lop", "mon",
+    "tai", "lieu", "van", "luat", "nghi", "che", "xet", "cap", "dat", "loai", "muc", "tieu", "chuan",
+}
+LANGUAGE_NAMES = {"vi": "Vietnamese", "en": "English"}
 
 
 def language(text: str) -> str:
-    """"vi" when the text has Vietnamese letters, else "en". shortcut: two languages, add a detector for more."""
-    return "vi" if _VI_LETTERS & set(text.lower()) else "en"
+    """"vi" when the text has Vietnamese letters, or reads as Vietnamese typed without accents; else "en".
+    shortcut: two languages, add a detector for more."""
+    lowered = text.lower()
+    if _VI_LETTERS & set(lowered):
+        return "vi"
+    words = re.findall(r"[a-z]+", lowered)
+    hits = sum(w in _VI_WORDS for w in words)
+    return "vi" if hits >= 2 and hits >= 0.3 * len(words) else "en"
+
+
+def reply_in(text: str) -> str:
+    """The instruction that fixes the reply language to that of the user's latest message, whatever the history,
+    the documents or the node names are written in."""
+    name = LANGUAGE_NAMES[language(text)]
+    return (f"Write every user-facing field of your reply in {name}, the language of the user's latest message, "
+            f"even when earlier turns, the documents or node names use another language.")
 MAP_WAIT_S = 30  # the worker usually answers in 1-3 s; past this the assistant reports the question as pending
 HISTORY_TURNS = 10
 VERIFY_TARGETS = 4  # targets checked per verify call, in parallel; each is one model call
@@ -147,7 +173,9 @@ Rules:
   level and its range in the same sentence ("<level> of <quantity>, that is <its range>"); when a required
   level's node gives no range, say only its name. Then the parent's general conditions that apply to every level
   (eligibility, exclusions, timing), leaving out the parts that are about other levels.
-- Reply in the user's language.
+- Reply in the language of the user's latest message (Vietnamese or English), even when the documents, node
+  names or earlier turns use the other one; translate the facts you use, keeping numbers, units and the names of
+  regulations as written.
 
 How to write the reply: talk like a friendly person who knows these documents well, answering a colleague or a
 member of the public in chat. The chat lays it out for you, so give each part in its own field and never write
@@ -235,10 +263,10 @@ def checklist_items(leaves, written) -> list[str]:
     condition itself. Count and order always follow the conditions, so no step is dropped, added or reordered."""
     written = written if isinstance(written, list) and len(written) == len(leaves) else [None] * len(leaves)
     out = []
-    for leaf, text in zip(leaves, written):
+    for leaf, wording in zip(leaves, written):  # not `text`: that name is sqlalchemy's text() in this module
         numbers = re.findall(r"\d+(?:[.,]\d+)?", leaf.condition)
-        ok = isinstance(text, str) and text.strip() and all(n in text for n in numbers)
-        out.append(text.strip() if ok else f"{leaf.var}: {leaf.condition}".strip(": "))
+        ok = isinstance(wording, str) and wording.strip() and all(n in wording for n in numbers)
+        out.append(wording.strip() if ok else f"{leaf.var}: {leaf.condition}".strip(": "))
     return out
 
 
@@ -529,7 +557,8 @@ def fast_check(engine, message: str, said: str, llm=None) -> dict | None:
                for k, (d, v) in enumerate(zip(agent4.digest(graph, results)["targets"], results), 1)]
     for o in options:
         o.pop("met", None), o.pop("not_met", None), o.pop("missing", None)
-    out = llm.complete_json(REPLY, f"User's messages:\n{said}\n\nThe check:\n{json.dumps(options, ensure_ascii=False)}")
+    out = llm.complete_json(REPLY, f"User's messages:\n{said}\n\nThe check:\n{json.dumps(options, ensure_ascii=False)}"
+                                   f"\n\n{reply_in(message)}")
     actions.append({"step": 4, "tool": "write_reply", "args": {}, "result": out.get("status"),
                     "ms": int((time.monotonic() - t) * 1000)})
     lead = out.get("lead") if isinstance(out.get("lead"), int) and 1 <= out.get("lead") <= len(results) else 1
@@ -558,24 +587,69 @@ def _turns(raw: str) -> list[dict]:
         raise HTTPException(422, f"history must be a JSON list of {{role, text}}: {e}") from e
 
 
-def _history(raw: str) -> str:
-    try:
-        return "\n".join(f"{t['role']}: {t['text']}" for t in _turns(raw))
-    except KeyError as e:
-        raise HTTPException(422, f"history must be a JSON list of {{role, text}}: {e}") from e
+def _format_llm_error(exc: Exception) -> str:
+    body = getattr(exc, "body", None)
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            prefix = f"LLM provider error ({status_code})" if status_code else "LLM provider error"
+            return f"{prefix}: {err['message']}"
+    return f"Sorry, I could not finish: {exc}"
 
 
 @router.post("/chat")
-async def chat(request: Request, message: str = Form(...), history: str = Form("[]"),
-               file: UploadFile | None = None) -> dict:
-    """One assistant turn. `history`: earlier turns as JSON [{role, text}]; `file`: optional attachment."""
-    if not message.strip():
+async def chat(
+    request: Request,
+    message: str = Form(...),
+    history: str = Form("[]"),
+    file: UploadFile | None = None,
+    user_id: str | None = Form(None),
+    conversation_id: str | None = Form(None),
+) -> dict:
+    """One assistant turn. `history`: earlier turns as JSON [{role, text}]; `file`: optional attachment.
+    When `user_id` or an authenticated session is present, both the user message and assistant reply
+    (including provider errors) are persisted in PostgreSQL."""
+    cleaned = message.strip()
+    if not cleaned:
         raise HTTPException(422, "empty message")
     attachment = (file.filename or "upload", await file.read()) if file else None
-    past = _history(history)
-    user = (f"Conversation so far:\n{past}\n\n" if past else "") + f"User: {message.strip()}"
+
+    persisted_conv_id: str | None = None
+    persisted_title: str | None = None
+    user_msg_id: str | None = None
+    turns: list[dict]
+    auth_user = auth_mod.get_optional_user(request)
+    if auth_user is not None:
+        effective_uid = auth_user.id if auth_user.role == "USER" else ((user_id or "").strip() or auth_user.id)
+    else:
+        effective_uid = (user_id or "").strip() or None
+
+    if effective_uid:
+        persisted_conv_id, persisted_title = conv_store.ensure_conversation(
+            request.app.state.engine, effective_uid, conversation_id, cleaned
+        )
+        db_turns = conv_store.load_turns(request.app.state.engine, persisted_conv_id, effective_uid)
+        if persisted_title == "New conversation" and not db_turns:
+            persisted_title = conv_store.make_title(cleaned)
+        if db_turns:
+            turns = [{"role": t["role"], "text": t["text"]} for t in db_turns[-HISTORY_TURNS:]]
+        else:
+            turns = _turns(history)
+        # Save the user's message immediately so conversation history is never lost even if the LLM call fails
+        saved_user = conv_store.append_message(request.app.state.engine, persisted_conv_id, "user", cleaned)
+        user_msg_id = saved_user["id"]
+    else:
+        turns = _turns(history)
+
+    try:
+        past = "\n".join(f"{t['role']}: {t['text']}" for t in turns)
+    except KeyError as e:
+        raise HTTPException(422, f"history must be a JSON list of {{role, text}}: {e}") from e
+    user = (f"Conversation so far:\n{past}\n\n" if past else "") + f"User: {cleaned}"
     if attachment:
         user += f"\n(Attached file: {attachment[0]}, {len(attachment[1])} bytes)"
+    user += f"\n\n{reply_in(cleaned)}"  # the latest message decides, not the history or the documents
     from starlette.concurrency import run_in_threadpool
 
     from kg.harness.runner import Harness
@@ -584,17 +658,38 @@ async def chat(request: Request, message: str = Form(...), history: str = Form("
     verified: list[VerifyResult] = []  # verify results of this turn, to check the reply against
     harness = Harness("assistant", _model(), SYSTEM, max_steps=12)  # checking user data walks several nodes
     # verify reads the user's own words of the whole conversation: answers to its questions come in later turns
-    said = "\n".join([*(t["text"] for t in _turns(history) if t.get("role") == "user"), message.strip()])
+    said = "\n".join([*(t["text"] for t in turns if t.get("role") == "user"), cleaned])
+
+    def _finish(result: dict) -> dict:
+        if persisted_conv_id is not None:
+            saved_bot = conv_store.append_message(
+                request.app.state.engine,
+                persisted_conv_id,
+                "assistant",
+                str(result.get("reply", "")),
+                status=result.get("status"),
+                sources=result.get("sources") or [],
+                actions=result.get("actions") or [],
+            )
+            return {
+                **result,
+                "conversation_id": persisted_conv_id,
+                "title": persisted_title,
+                "user_message_id": user_msg_id,
+                "assistant_message_id": saved_bot["id"],
+            }
+        return result
+
     if not attachment:
         try:
-            fast = await run_in_threadpool(fast_check, request.app.state.engine, message.strip(), said)
+            fast = await run_in_threadpool(fast_check, request.app.state.engine, cleaned, said)
         except Exception:  # noqa: BLE001 - the fast path is an optimisation: on any failure the agent answers
             fast = None
         if fast is not None:
-            return fast
+            return _finish(fast)
     try:
         reply = await run_in_threadpool(harness.run, user, Reply, _tools(request, attachment, said, verified),
                                         trace=actions)
-    except RuntimeError as e:  # step cap or no answer
-        return {"reply": f"Sorry, I could not finish: {e}", "status": "error", "sources": [], "actions": actions}
-    return {**compose(reply, actions, message, verified), "actions": actions}
+    except Exception as e:  # noqa: BLE001 - RuntimeError, provider quota/auth errors (401/402/429), network errors
+        return _finish({"reply": _format_llm_error(e), "status": "error", "sources": [], "actions": actions})
+    return _finish({**compose(reply, actions, message, verified), "actions": actions})

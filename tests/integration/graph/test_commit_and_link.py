@@ -223,3 +223,31 @@ def test_the_judge_reads_the_documents_own_abbreviations(db):
     commit_node(SqlGraphUnitOfWork(db, "fake-bow"), FakeEmbedder(), Recording(True), event,
                 document_text=lambda doc, version: glossary)
     assert given == [{"GP": "Grant Plan", "GBC": "Grant Board Council"}]  # only the ones that occur, not QA
+
+
+class NeverCalled:
+    def matches(self, candidate, nodes, terms=None):
+        raise AssertionError("the judge must not run for a known node")
+
+
+def test_known_node_is_joined_without_the_judge(db):  # cache: same name and type as an Active node
+    from kg.graph.public import GraphQueries
+    p = Pipeline(db)
+    root = commit(db, accepted("User Session", SESSION))
+    assert GraphQueries(db).active_by_name("  user   session ", "Concept") == root
+    assert GraphQueries(db).active_by_name("User Session", "rule") is None
+    joined = commit(db, {**accepted("User Session", "A session expires after one day."), "known_node_id": root},
+                    NeverCalled())
+    assert joined == root and p.one("select count(*) from nodes") == 1
+    assert p.one("select jsonb_array_length(data -> 'facts') from nodes") == 2
+
+
+def test_known_node_mention_without_facts_is_linked(db):  # an empty draft once stayed uncommitted, edges stuck
+    p = Pipeline(db)
+    root = commit(db, accepted("User Session", SESSION))
+    mention = {**accepted("User Session"), "known_node_id": root, "keywords": ["login"]}
+    assert commit(db, mention, NeverCalled()) == root
+    assert p.one("select count(*) from committed_drafts where draft_id = cast(:d as uuid)", d=mention["draft_id"]) == 1
+    assert p.one("select jsonb_array_length(data -> 'facts') from nodes") == 1  # no fact added
+    assert "login" in p.one("select data -> 'keywords' from nodes")
+    assert "FactsAbsorbed" in p.events()  # what releases the edges drafted to the mention

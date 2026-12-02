@@ -76,6 +76,14 @@ class KnowledgeNode:
         self.state = "Active"
         self._emit("NodeRevived" if was == "Retired" else "FactsAbsorbed", draft_id=draft_id)
 
+    # Known-node cache: a draft with no facts that names this node (a mention such as "Ban Giám hiệu") is linked
+    # to it, so the edges drafted to it resolve here; it adds its name and keywords, never a fact
+    def absorb_mention(self, draft_id, name, keywords, invariants) -> None:
+        if self.state != "Active":
+            raise Rejected("operate on the root" if self.state == "Merged" else "retired")
+        self._add(name, [], keywords, invariants, [])
+        self._emit("FactsAbsorbed", draft_id=draft_id)  # P7: edges waiting on the draft see this node
+
     # C13 merge (union): this node joins `root`; facts and provenance move to it
     def merge_into(self, root: "KnowledgeNode") -> None:
         if self.state != "Active":

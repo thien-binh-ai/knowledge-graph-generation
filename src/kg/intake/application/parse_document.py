@@ -1,5 +1,5 @@
 from dataclasses import replace
-from typing import Callable
+from collections.abc import Callable
 
 from kg.intake.application.upload_document import IntakeUnitOfWork
 from kg.intake.domain.source_document import Passage

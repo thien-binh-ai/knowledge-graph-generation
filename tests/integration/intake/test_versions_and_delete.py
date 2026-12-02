@@ -36,9 +36,9 @@ def test_new_version_rebuilds_only_changed_passages_and_removes_provenance(db): 
     batch = p.q("select data -> 'passage_ids' as ids from batches order by id desc limit 1")[0]
     changed = {r.text for r in p.q("select text from passages where id = any(cast(:i as uuid[]))", i=batch.ids)}
     assert changed == {D, E}
-    states = {r.f: r.state for r in p.q("select data -> 'facts' -> 0 ->> 'text' as f, state from nodes")}
-    assert states.get(C) is None and p.one("select count(*) from nodes where state = 'Retired'") == 1
-    assert p.one("select count(*) from nodes where state = 'Active'") == 4  # A, B kept; D, E new
+    # the graph only grows: C was dropped by the new version but its node keeps its provenance
+    assert p.one("select count(*) from nodes where state = 'Retired'") == 0
+    assert p.one("select count(*) from nodes where state = 'Active'") == 5  # A, B, C kept; D, E new
     assert p.one("select state || built_version from documents") == "Built2"
 
 
@@ -75,22 +75,20 @@ def test_new_version_duplicating_another_document_rejected(db):  # A13
         new_version(db, second, doc(A))
 
 
-def test_retired_node_is_revived_by_a_matching_draft(db):  # case 29
-    p = Pipeline(db, judge=FakeJudge(lambda cand, n: cand["facts"] == [f["text"] for f in n.facts]
-                                     or (n.state == "Retired" and cand["name"] == n.name)))
-    doc_id = p.upload(doc(A, B))
+def test_redrafted_node_joins_the_known_node_without_the_critic(db):  # known-node cache
+    p = Pipeline(db, judge=FakeJudge(False))
+    first = p.upload(doc(A))
     p.run()
-    new_version(db, doc_id, doc(A))
+    checks = p.one("select count(*) from outbox where name = 'NodeDraftAccepted'")
+    p.upload(doc(A, "Closing remark one."))  # drafts A again: same name and type as the Active node
     p.run()
-    assert p.one("select count(*) from nodes where state = 'Retired'") == 1
-    new_version(db, doc_id, doc(A, B))  # the earlier content again (C3 reversal)
-    p.run()
-    assert p.one("select count(*) from nodes where state = 'Retired'") == 0
-    assert "NodeRevived" in p.events()
-    assert p.one("select count(*) from nodes") == 2
+    known = p.q("select payload from outbox where name = 'NodeDraftAccepted' and payload ? 'known_node_id'")
+    assert len(known) == 1 and p.one("select count(*) from outbox where name = 'NodeDraftAccepted'") == checks + 2
+    facts = p.one("select data -> 'facts' from nodes where id = cast(:i as uuid)", i=known[0].payload["known_node_id"])
+    assert {f["provenance"][0]["document_id"] for f in facts} >= {first}
 
 
-def test_delete_retires_sole_provenance_node_and_its_relations(db):  # case 9
+def test_delete_keeps_the_document_nodes_and_relations(db):  # case 9: the graph only grows
     p = Pipeline(db, judge=FakeJudge(False))
     first, second = "Alpha precedes Bravo in order.", "Bravo comes last in the list."
     p.generator.nodes = [
@@ -103,12 +101,12 @@ def test_delete_retires_sole_provenance_node_and_its_relations(db):  # case 9
     assert p.one("select state from relations") == "Active"
     delete_document(SqlIntakeUnitOfWork(db), doc_id)
     p.run()
-    assert {r.state for r in p.q("select state from nodes")} == {"Retired"}
-    assert p.one("select state from relations") == "Retired"
+    assert {r.state for r in p.q("select state from nodes")} == {"Active"}
+    assert p.one("select state from relations") == "Active"
     assert p.one("select state from documents") == "Deleted"
 
 
-def test_delete_keeps_node_shared_with_another_document(db):  # case 10
+def test_delete_keeps_the_provenance_of_every_document(db):  # case 10
     p = Pipeline(db)  # judge says "same": the second document's draft merges into the first's node
     keep = p.upload(doc(A, "Closing remark one."))
     p.run()
@@ -119,7 +117,7 @@ def test_delete_keeps_node_shared_with_another_document(db):  # case 10
     delete_document(SqlIntakeUnitOfWork(db), gone)
     p.run()
     facts = p.one(node, f=f'[{{"text": "{A}"}}]')
-    assert [f["provenance"][0]["document_id"] for f in facts] == [keep]
+    assert {f["provenance"][0]["document_id"] for f in facts} == {keep, gone}
 
 
 def test_delete_while_building_cancels_batch_and_discards_open_drafts(db):  # case 11

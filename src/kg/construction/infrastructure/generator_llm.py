@@ -57,7 +57,9 @@ _DEBATE = (
     "- revise: give the corrected type, or reverse: true when the passages state the other direction.\n"
     "- defend: keep the relation; quote a passage the critic has not read that states it.\n"
     "- withdraw: quote the passage that shows the link is absent or stated differently.\n"
-    "A defend or withdraw without a quote copied from a passage you read with the tools is not accepted."
+    "The relation's \"context\" holds the passages around it and around the passage the critic cited, already "
+    "read: call a tool only for text it does not hold.\n"
+    "A defend or withdraw without a quote copied from a passage you read (the context or a tool) is not accepted."
 )
 _REVISE = (
     "Keep every fact the passages state: fix a fact by copying the passage's own words more closely; remove a "

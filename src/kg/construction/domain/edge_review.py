@@ -30,6 +30,13 @@ class ReviewTools:
         self.widened, self.window_empty, self.log = False, False, []
         self.turn_over = False
 
+    def preload(self, positions: list, around: int) -> list[dict]:
+        """The passages within `around` of each position, inside the window, read before the first turn and
+        counted as read. Almost every turn began by reading its relation's passage and neighbours: one LLM call
+        per turn spent fetching text that can be handed over."""
+        wanted = {q for p in positions if isinstance(p, int) for q in range(p - around, p + around + 1)}
+        return self._seen([p for p in self._all if p["position"] in wanted and self._in(p)])
+
     def start_turn(self) -> None:
         self._calls, self._turn, self.turn_over = 0, set(), False
 
@@ -117,12 +124,16 @@ def _quoted(quote: str, passage: int | None, tools: ReviewTools) -> bool:
 
 
 def review(relation: dict, first: dict, critic_read: set[int], generator, critic, tools: ReviewTools,
-           rounds: int, span_of) -> tuple[dict, list[dict]]:
+           rounds: int, span_of, preload: int = 0) -> tuple[dict, list[dict]]:
     """(outcome, history). relation: {id, source, type, target, flags}; first: the round-1 verdict; critic_read:
     positions the critic has read; span_of(position) → {passage_ids, text}. outcome: {"result": accept | drop |
-    needs_review, "reason", "type", "reversed", "span"}."""
+    needs_review, "reason", "type", "reversed", "span"}. preload > 0: the passages that close to the relation's
+    passage and to the one the critic cited go to both agents as the relation's "context", read before turn 1."""
     history = [{"actor": "critic", "round": 0, **first}]
     rel = dict(relation)
+    if preload:
+        cited = first.get("passage") if isinstance(first.get("passage"), int) else None
+        rel["context"] = tools.preload([relation.get("passage"), cited], preload)
     rejected = first.get("verdict") != "accept"
     for rnd in range(1, rounds + 1):
         tools.start_turn()

@@ -4,6 +4,7 @@ import json
 import re
 
 from kg.construction.domain.critique import Span, Verification
+from kg.construction.domain.edge_checks import normalize
 from kg.construction.infrastructure import react
 from kg.harness.skills import skill_texts
 from kg.semantic.ports import BertScorer, Embedder, LlmGateway, cosine
@@ -52,6 +53,8 @@ _EDGES = (
 _DEBATE = (
     f"{_EDGE}\n\nRelation types:\n{_vocabulary()}\n\n"
     "You review one relation the generator defends, revises or withdraws. Read the passages with the tools. "
+    "The relation's \"context\" holds the passages around it and around the passage the critic cited, already "
+    "read: call a tool only for text it does not hold. "
     "Change a reject into accept only on a quote you had not read before, or when the relation was revised and "
     f"a passage states the revised relation. Answer \"final\": {_VERDICT}"
 )
@@ -60,6 +63,21 @@ _DEBATE = (
 def _norm(text: str) -> str:
     """Case, whitespace and the separators PDF tables are flattened with do not change what a fact says."""
     return " ".join(text.lower().replace(";", " ").replace("|", " ").split())
+_OPERATOR = re.compile(r"[<>=≤≥%]")
+
+
+def _tokens(text: str) -> set[str]:
+    return set(re.findall(r"[^\W\d_]{2,}|\d+(?:[.,]\d+)?", normalize(text)))
+
+
+def _restates(invariant: str, facts: list[str]) -> bool:
+    """The invariant only repeats words of one verbatim fact, with no comparison or share of its own: a copied
+    fact cannot contradict its passage, so neither can such an invariant. One with an operator (<=, %, =) is
+    the model's own reading of a rule, where the veto did catch differences."""
+    words = _tokens(invariant)
+    return bool(words) and not _OPERATOR.search(invariant) and any(words <= _tokens(f) for f in facts)
+
+
 _PROMPT = (
     "You maintain the system prompt of an extraction agent. Turn the critiques of its rejected drafts into short, "
     "general rules and merge them into the prompt. Keep it concise. "
@@ -159,7 +177,8 @@ class Critic:
         # The veto looks for a number, unit, comparison, negation or condition that differs from the passage.
         # Facts copied word for word cannot differ, so it runs only when a fact is paraphrased or the draft adds
         # invariants of its own (the model's restatement of a rule, where it did catch differences).
-        needs_veto = not all(verbatim) or any(str(i).strip() for i in candidate.get("invariants") or [])
+        needs_veto = not all(verbatim) or any(not _restates(str(i), facts) for i in candidate.get("invariants") or []
+                                              if str(i).strip())
         veto = self._contradiction(candidate, span, document_id, version) if needs_veto else None
         return Verification(span, min(precisions), r, veto)
 

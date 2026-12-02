@@ -63,7 +63,7 @@ def handlers(engine: Engine, a: Agents) -> dict[str, list]:
     def remove(e): remove_provenance(gu(), a.embedder, e["passage_ids"])  # P3
     def building(e): mark_building(iu(), e["document_id"], e["version"])
     def generate(e): generate_drafts(cu(), intake, graph, a.embedder, a.generator, e["batch_id"])
-    def verify(e): verify_node_draft(cu(), a.critic, e["draft_id"], e["attempt"])  # P4
+    def verify(e): verify_node_draft(cu(), a.critic, e["draft_id"], e["attempt"], graph)  # P4; graph: name cache
     def revise(e): revise_node_draft(cu(), intake, a.generator, e["draft_id"])  # P5
     def commit(e): commit_node(gu(), a.embedder, a.judge, e, document_text)  # P6
     def settle(e): settle_batch(cu(), e["batch_id"])  # P11

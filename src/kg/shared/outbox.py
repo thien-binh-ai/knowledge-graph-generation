@@ -2,7 +2,7 @@
 
 import json
 import logging
-from typing import Callable
+from collections.abc import Callable
 
 from sqlalchemy import Connection, Engine, text
 
@@ -17,6 +17,7 @@ Handler = Callable[[dict], None]
 # Graph commits and their follow-ups: short DB work, no BERTScore. Delivered before the slow agent events,
 # so an accepted or human-approved draft shows up in the graph in seconds, not after the whole backlog.
 FAST_EVENTS = (
+    "DocumentDeleted", "PassagesRemoved", "NodeRetired",
     "NodeDraftAccepted", "NodeDraftHumanApproved", "NodeDraftDiscarded", "EdgeDraftAccepted",
     "NodeCreated", "FactsAbsorbed", "NodeRevived", "NodesMerged",
 )

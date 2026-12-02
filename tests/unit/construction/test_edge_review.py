@@ -194,3 +194,22 @@ def test_a_quote_joined_with_a_slash_is_read_as_pieces_too():
     from kg.construction.domain.edge_review import _quoted
     assert _quoted("Plan levels: / Level 1 | Score: top", 2, t)  # a table row's own "|" is kept
     assert not _quoted("Plan levels: / Level 9 | Score: none", 2, t)
+
+
+def test_preload_hands_both_agents_the_passages_around_the_relation():
+    seen = []
+
+    class Reader:
+        def __init__(self, move):
+            self.move = move
+
+        def debate_turn(self, relation, history, t):
+            seen.append([c["passage"] for c in relation["context"]])
+            return self.move, []
+    t = tools(window=(0, 2))
+    first = {"verdict": "accept", "quote": "Office X approves plan Y", "passage": 0, "confidence": "medium"}
+    gen = Reader({"decision": "defend", "quote": "Plan Y is filed with office X", "passage": 1})
+    outcome, _ = review(REL, first, {0}, gen, Reader(ACCEPT1), t, 3, lambda pos: {"passage_ids": [f"p{pos}"]},
+                        preload=1)
+    assert outcome["result"] == "accept"  # quoted from a preloaded passage, with no tool call
+    assert seen == [[0, 1], [0, 1]]  # passage 3 lies outside the window and is never handed over

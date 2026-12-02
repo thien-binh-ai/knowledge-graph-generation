@@ -31,7 +31,9 @@ def _system(system: str) -> list[dict]:
 
 class AnthropicLlm:
     def __init__(self, model: str = settings.CLAUDE_MODEL, effort: str | None = settings.CLAUDE_EFFORT, client=None):
-        self._client = client or anthropic.Anthropic()  # the SDK retries 429/5xx itself (2 retries)
+        # the SDK retries 429/5xx itself (2 retries). Its default timeout is 600 s per try: a request the proxy
+        # never answers then held a worker lane for half an hour; a timeout raises and the outbox retries it
+        self._client = client or anthropic.Anthropic(timeout=settings.LLM_TIMEOUT)
         self._model, self._effort = model, effort
 
     def complete_json(self, system: str, user: str) -> dict:

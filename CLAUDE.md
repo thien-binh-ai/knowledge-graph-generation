@@ -2,6 +2,8 @@
 
 A domain-driven knowledge graph workbench that transforms unstructured regulatory documents and academic text into verifiable Knowledge Graphs with entity resolution, semantic mapping, and multi-turn chat assistance.
 
+Full setup, usage, configuration and troubleshooting guide: [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md).
+
 ---
 
 ## 1. Quick Start & Dev Shell
@@ -36,6 +38,12 @@ All core services can be managed via `./dev.sh` (or `make`):
 | **Frontend** | `./dev.sh frontend` (`pnpm --prefix src/frontend dev`) | `http://localhost:5173` (Vite UI) |
 | **Tests** | `./dev.sh test` (`uv run pytest`) | Pytest test suite |
 | **Architecture Lint** | `uv run lint-imports` | Validates layer contracts |
+
+### Platforms
+
+- **macOS / Linux**: `./dev.sh` works as is. Install poppler for scanned-PDF OCR (`pdftoppm`): `brew install poppler` or `sudo apt install poppler-utils`. `dev.sh start` warns when it is missing.
+- **Windows**: run everything inside WSL2 (Ubuntu) with Docker Desktop's WSL integration on, then follow the Linux steps. Native Windows shells cannot run `dev.sh`.
+- **Docker only** (any OS): `docker compose up --build`. The image installs poppler, and `api`/`worker` read `.env`; compose overrides `DATABASE_URL` and `SILO_ENDPOINT` to the in-network `db` and `silo` hosts.
 
 ---
 

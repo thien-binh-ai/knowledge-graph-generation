@@ -39,7 +39,20 @@ def test_matches_returns_the_verdicts_only():
 
 def test_a_reply_without_reasons_gives_empty_ones():
     judge = LlmSameNodeJudge(FakeLlm({"same": [True]}))
-    assert judge.decide({"name": "A"}, [node(1, "A")]) == ([True], [""])
+    assert judge.decide({"name": "Plan A (2024)"}, [node(1, "Plan A")]) == ([True], [""])
+
+
+def test_the_very_same_name_is_merged_without_a_call():
+    llm = FakeLlm()  # any call would fail: it has no reply queued
+    nodes = [node(1, "Level 2 (Q)"), node(2, "Level 3 (Q)")]
+    verdicts, reasons = LlmSameNodeJudge(llm).decide({"name": "level  2 (q)"}, nodes)
+    assert verdicts == [True, False] and reasons[0] == "the same name" and llm.calls == []
+
+
+def test_a_name_that_differs_in_its_qualifier_is_still_judged():
+    llm = by_entry({"Level 2 (Q)": (False, "other quantity")})
+    assert LlmSameNodeJudge(llm).decide({"name": "Level 2 (R)"}, [node(2, "Level 2 (Q)")])[0] == [False]
+    assert len(llm.calls) == 1
 
 
 def test_the_rule_covers_every_level_of_a_scale_and_the_documents_abbreviations():

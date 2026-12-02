@@ -1,10 +1,11 @@
 from uuid import UUID
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import text
 
+from kg.api.auth import require_admin
 from kg.shared.errors import NotFound
 
-router = APIRouter(prefix="/graph")
+router = APIRouter(prefix="/graph", dependencies=[Depends(require_admin)])
 
 
 def _format_node_trace(draft_state: str | None, draft_data: dict | None, verification: str, draft_id: str | None) -> dict:

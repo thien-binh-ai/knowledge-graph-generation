@@ -1,4 +1,4 @@
-"""File → sentence passages. Supports UTF-8 text, Markdown, and PDF documents.
+"""File → sentence passages. Supports UTF-8 text, Markdown, PDF, DOC, and DOCX documents.
 
 PDF text comes out one visual line at a time, so lines are first re-joined into paragraphs: a wrapped
 line continues the sentence above it, and the rows of a table stay together as one passage (rows joined
@@ -7,7 +7,15 @@ with "; "), so Agent 2 can find a table as a single span (A3).
 
 import io
 import re
+import shutil
+import subprocess
+import tempfile
+import unicodedata
 import uuid
+import xml.etree.ElementTree as ET
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pypdf
 
@@ -71,8 +79,119 @@ class OcrFailed(RuntimeError):
 
 
 def _is_scan(text: str) -> bool:
-    """A page whose text layer is (almost) empty: an image of text, which only OCR can read."""
-    return len("".join(text.split())) < settings.SCAN_MIN_CHARS
+    """A page only OCR can read: its text layer is (almost) empty (an image of text) or garbled."""
+    chars = "".join(text.split())
+    return len(chars) < settings.SCAN_MIN_CHARS or _is_garbled(chars)
+
+
+def _unreadable(c: str) -> bool:
+    """U+FFFD, private-use glyph codes, controls, or unassigned: what a font without a Unicode map yields."""
+    return c == "\N{REPLACEMENT CHARACTER}" or unicodedata.category(c) in ("Co", "Cc", "Cn", "Cs")
+
+
+def _is_garbled(chars: str) -> bool:
+    """A text layer that does not decode to words: the embedded font maps its glyphs to no real characters.
+    The viewer still draws it right, but the extracted text is noise, so the page is OCR'd instead.
+    Vietnamese letters with diacritics are letters (category L) and digits count too (N), so real Vietnamese
+    text and tables of numbers pass."""
+    if not chars:
+        return False
+    bad = sum(_unreadable(c) for c in chars)
+    alnum = sum(unicodedata.category(c)[0] in "LN" for c in chars)
+    return bad / len(chars) > settings.GARBLED_MAX_BAD or alnum / len(chars) < settings.GARBLED_MIN_ALNUM
+
+
+_W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _docx_paragraph_text(elem: ET.Element) -> str:
+    parts: list[str] = []
+    for node in elem.iter():
+        if node.tag == f"{_W_NS}t" and node.text:
+            parts.append(node.text)
+        elif node.tag == f"{_W_NS}tab":
+            parts.append(" ")
+        elif node.tag in (f"{_W_NS}br", f"{_W_NS}cr"):
+            parts.append("\n")
+    return "".join(parts).strip()
+
+
+def _docx_blocks(container: ET.Element, out: list[str]) -> None:
+    for child in container:
+        if child.tag == f"{_W_NS}p":
+            txt = _docx_paragraph_text(child)
+            if txt:
+                out.append(txt)
+        elif child.tag == f"{_W_NS}tbl":
+            for tr in child.findall(f"{_W_NS}tr"):
+                cells = []
+                for tc in tr.findall(f"{_W_NS}tc"):
+                    cell_parts = [t for p in tc.findall(f".//{_W_NS}p") if (t := _docx_paragraph_text(p))]
+                    cell = " ".join(" ".join(cell_parts).split())
+                    if cell:
+                        cells.append(cell)
+                if len(cells) >= 2:
+                    out.append(" | ".join(cells))
+                elif cells:
+                    out.append(cells[0])
+        elif child.tag == f"{_W_NS}sdt":
+            sdt_content = child.find(f"{_W_NS}sdtContent")
+            if sdt_content is not None:
+                _docx_blocks(sdt_content, out)
+
+
+def _extract_docx(content: bytes) -> str:
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        xml_bytes = zf.read("word/document.xml")
+    root = ET.fromstring(xml_bytes)
+    body = root.find(f"{_W_NS}body")
+    if body is None:
+        return ""
+    blocks: list[str] = []
+    _docx_blocks(body, blocks)
+    return "\n\n".join(blocks)
+
+
+def _is_docx(content: bytes) -> bool:
+    if not content.startswith(b"PK\x03\x04"):
+        return False
+    try:
+        with zipfile.ZipFile(io.BytesIO(content)) as zf:
+            return "word/document.xml" in zf.namelist()
+    except zipfile.BadZipFile:
+        return False
+
+
+def _is_legacy_doc(content: bytes) -> bool:
+    return content.startswith(_OLE2_MAGIC) or content.lstrip().startswith(b"{\\rtf")
+
+
+def _extract_legacy_doc(content: bytes) -> str:
+    """Convert legacy Word .doc (OLE2) / .rtf to .docx when possible (preserving tables), else plain text."""
+    suffix = ".rtf" if content.lstrip().startswith(b"{\\rtf") else ".doc"
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp) / f"in{suffix}"
+        src.write_bytes(content)
+        out_docx = Path(tmp) / "out.docx"
+
+        if textutil := shutil.which("textutil"):
+            subprocess.run([textutil, "-convert", "docx", str(src), "-output", str(out_docx)],
+                           check=True, capture_output=True)
+            return _extract_docx(out_docx.read_bytes())
+
+        if soffice := (shutil.which("soffice") or shutil.which("libreoffice")):
+            subprocess.run([soffice, "--headless", "--convert-to", "docx", "--outdir", tmp, str(src)],
+                           check=True, capture_output=True)
+            converted = Path(tmp) / "in.docx"
+            if converted.exists():
+                return _extract_docx(converted.read_bytes())
+
+        if antiword := (shutil.which("antiword") or shutil.which("catdoc")):
+            res = subprocess.run([antiword, str(src)], check=True, capture_output=True)
+            return res.stdout.decode("utf-8", errors="replace")
+
+    raise ValueError("legacy .doc requires textutil (macOS) or libreoffice/antiword (Linux)")
 
 
 def _extract_text(content: bytes, ocr: Ocr | None = None) -> tuple[str, bool]:
@@ -80,16 +199,29 @@ def _extract_text(content: bytes, ocr: Ocr | None = None) -> tuple[str, bool]:
     A PDF page with a text layer is read from it; only a scanned page goes to `ocr`, when one is given."""
     if content.startswith(b"%PDF"):
         reader = pypdf.PdfReader(io.BytesIO(content))
-        pages = []
-        for number, page in enumerate(reader.pages, 1):
-            text = _page_text(page)
-            if ocr is not None and _is_scan(text):
-                try:
-                    text = ocr.page_text(content, number)
-                except Exception as e:  # noqa: BLE001 - LLM down, refusal: retried, never parsed without the page
-                    raise OcrFailed(f"page {number}: {e}") from e
-            pages.append(text)
+        pages = [_page_text(page) for page in reader.pages]
+        scans = [i for i, text in enumerate(pages) if _is_scan(text)] if ocr is not None else []
+
+        def read(i: int) -> str:
+            try:
+                return ocr.page_text(content, i + 1)
+            except Exception as e:  # noqa: BLE001 - LLM down, refusal: retried, never parsed without the page
+                raise OcrFailed(f"page {i + 1}: {e}") from e
+        # One request per scanned page, and a scan is all such pages: read one after another, a 40-page scan held
+        # its worker lane for many minutes. Pages are read in parallel and put back in page order, so the text is
+        # the same; the first failing page (in page order) still fails the parse, which the outbox retries.
+        if len(scans) > 1 and settings.OCR_PARALLEL > 1:
+            with ThreadPoolExecutor(max_workers=min(settings.OCR_PARALLEL, len(scans))) as pool:
+                texts = list(pool.map(read, scans))
+        else:
+            texts = [read(i) for i in scans]
+        for i, text in zip(scans, texts):
+            pages[i] = text
         return "\n".join(pages), False
+    if _is_docx(content):
+        return _extract_docx(content), True
+    if _is_legacy_doc(content):
+        return _extract_legacy_doc(content), True
     return content.decode("utf-8"), True
 
 

@@ -1,5 +1,6 @@
 from sqlalchemy import Connection, text
 
+from kg.construction.domain import edge_draft, node_draft
 from kg.construction.domain.agent1_prompt import Agent1Prompt, PromptVersion
 from kg.construction.domain.batch import ConstructionBatch
 from kg.construction.domain.edge_draft import EdgeDraft
@@ -59,6 +60,10 @@ class SqlNodeDraftRepository(_Repo):
     def for_batch(self, batch_id):
         return [self._load(r) for r in self._rows("select * from node_drafts where batch_id = :b order by id", b=batch_id)]
 
+    def any_open(self, batch_id):
+        return bool(self._rows("select 1 from node_drafts where batch_id = :b and state <> all(:t) limit 1",
+                               b=batch_id, t=sorted(node_draft.TERMINAL)))
+
     def save(self, d):
         persist.save(self._conn, "node_drafts", d, {"batch_id": d.batch_id, "state": d.state, "data": d.to_data()})
 
@@ -76,6 +81,10 @@ class SqlEdgeDraftRepository(_Repo):
 
     def for_batch(self, batch_id):
         return [self._load(r) for r in self._rows("select * from edge_drafts where batch_id = :b order by id", b=batch_id)]
+
+    def any_open(self, batch_id):
+        return bool(self._rows("select 1 from edge_drafts where batch_id = :b and state <> all(:t) limit 1",
+                               b=batch_id, t=sorted(edge_draft.TERMINAL)))
 
     def with_endpoint(self, draft_id):
         return [self._load(r) for r in self._rows(

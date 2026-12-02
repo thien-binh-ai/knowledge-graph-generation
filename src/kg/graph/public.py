@@ -32,6 +32,22 @@ class GraphQueries:
             ), {"q": persist.vector(vector), "k": k}).all()
         return [_view(load_node(r), cosine=r.cosine) for r in rows]
 
+    def active_by_name(self, name: str, type: str) -> str | None:
+        """The id of an Active root with this name and type, or None. Case is ignored, and so are extra spaces
+        in the name and type asked for. The name is matched as stored, through the nodes_name_lower index: this
+        runs once per draft, and normalising every stored name scanned the whole table (about 1 ms of query time
+        now, 25-90 ms before, at 2,000 nodes). A stored name with odd spacing is missed, and its draft is then
+        checked like any other."""
+        n, t = " ".join((name or "").lower().split()), " ".join((type or "").lower().split())
+        if not n or not t:
+            return None
+        with self._engine.connect() as conn:
+            row = conn.execute(text(
+                "select id from nodes where state = 'Active' and lower(data ->> 'name') = :n "
+                "and regexp_replace(lower(btrim(data ->> 'type')), '\\s+', ' ', 'g') = :t order by id limit 1"
+            ), {"n": n, "t": t}).first()
+        return str(row.id) if row else None
+
     def active_roots(self) -> list[dict]:
         """Every Active root. Loads the whole graph: for small graphs and tests only, never on a request path."""
         with self._engine.connect() as conn:
@@ -75,24 +91,6 @@ class GraphQueries:
             root, _ = find(node_id, parent)
             rows = conn.execute(text(f"select {NODE_COLUMNS} from nodes where id = :id"), {"id": root}).all()
         return _view(load_node(rows[0])) if rows else None
-
-    def nodes_of_type(self, type: str, k: int) -> list[dict]:
-        """Active roots whose type matches (case-insensitive), by name."""
-        with self._engine.connect() as conn:
-            rows = conn.execute(text(
-                f"select {NODE_COLUMNS} from nodes where state = 'Active' and lower(data ->> 'type') = lower(:t) "
-                "order by data ->> 'name' limit :k"
-            ), {"t": type.strip(), "k": k}).all()
-        return [_view(load_node(r)) for r in rows]
-
-    def node_types(self) -> list[dict]:
-        """Types of Active roots with their node counts, most common first."""
-        with self._engine.connect() as conn:
-            rows = conn.execute(text(
-                "select data ->> 'type' as type, count(*) as n from nodes where state = 'Active' "
-                "group by 1 order by 2 desc, 1"
-            )).all()
-        return [{"type": r.type, "nodes": r.n} for r in rows]
 
     def was_merged(self, node_id: str) -> bool:
         """The merge judge joined something into this root: another node, or a second draft."""

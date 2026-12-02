@@ -15,11 +15,14 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      '/auth': api,
+      '/health': api,
       '/documents': api,
       '/review': api,
       '/map': api,
       '/graph': api,
       '/chat': api,
+      '/conversations': api,
     },
   },
 })

@@ -84,3 +84,17 @@ def test_cited_node_names_match_despite_case_accents_or_qualifier():
     acts = [{"tool": "get_node", "result": {"name": "Plan Élite (yearly scheme)"}}]
     for cited in ("plan élite (yearly scheme)", "Plan Elite (yearly scheme)", "Plan Élite"):
         assert compose(Reply(message="Yes.", points=[Point(text="x", node=cited)]), acts)["status"] == "answered"
+
+
+def test_vietnamese_typed_without_accents_is_vietnamese():
+    for q in ("tai sao bi loi vay", "toi co duoc hoc bong khong", "diem ren luyen bao nhieu thi dat loai gioi"):
+        assert language(q) == "vi", q
+    for q in ("What is the scholarship condition?", "Can I get a scholarship with a GPA of 3.5?", "Is there parking?",
+           "How many credits do I need to graduate?"):
+        assert language(q) == "en", q
+
+
+def test_reply_language_follows_the_latest_message():
+    from kg.api.chat import reply_in
+    assert "Vietnamese" in reply_in("Điều kiện xét học bổng là gì?")
+    assert "English" in reply_in("What are the scholarship conditions?")

@@ -51,9 +51,44 @@ is_pid_running() {
   [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
 }
 
+OS="$(uname -s)"  # Darwin | Linux (also WSL2); native Windows is not supported, use WSL2
+
+# PIDs listening on a TCP port: lsof (macOS, most Linux), else fuser or ss (minimal Linux / WSL)
+port_pids() {
+  local port="$1"
+  if command -v lsof >/dev/null 2>&1; then
+    lsof -ti "tcp:$port" -sTCP:LISTEN 2>/dev/null || true
+  elif command -v fuser >/dev/null 2>&1; then
+    fuser "$port/tcp" 2>/dev/null | tr -s ' ' '\n' | grep -E '^[0-9]+$' || true
+  elif command -v ss >/dev/null 2>&1; then
+    ss -ltnpH "sport = :$port" 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u || true
+  fi
+}
+
 is_port_in_use() {
   local port="$1"
-  lsof -ti ":$port" >/dev/null 2>&1
+  if command -v lsof >/dev/null 2>&1 || command -v fuser >/dev/null 2>&1; then
+    [ -n "$(port_pids "$port")" ] && return 0
+  fi
+  # a port held by Docker or another user shows no PID here: try to connect instead
+  (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null
+}
+
+kill_port() {
+  local pids
+  pids=$(port_pids "$1")
+  [ -n "$pids" ] && kill -9 $pids 2>/dev/null || true
+}
+
+# pdftoppm (poppler) renders scanned PDF pages for OCR; without it every scanned upload fails
+check_poppler() {
+  if ! command -v pdftoppm >/dev/null 2>&1; then
+    echo -e "${YELLOW}Warning: pdftoppm not found, scanned PDFs will fail OCR. Install poppler:${RESET}"
+    case "$OS" in
+      Darwin) echo "  brew install poppler" ;;
+      *) echo "  sudo apt install poppler-utils   (Fedora: sudo dnf install poppler-utils)" ;;
+    esac
+  fi
 }
 
 wait_for_port() {
@@ -82,26 +117,30 @@ wait_for_port() {
 start_db() {
   echo -e "${CYAN}==> Starting PostgreSQL (Docker)...${RESET}"
   if ! docker info >/dev/null 2>&1; then
-    echo -e "${YELLOW}Docker daemon not responding. Attempting to start Docker Desktop...${RESET}"
-    open -a Docker >/dev/null 2>&1 || true
+    echo -e "${YELLOW}Docker daemon not responding. Attempting to start it...${RESET}"
+    if [ "$OS" = "Darwin" ]; then
+      open -a Docker >/dev/null 2>&1 || true
+    elif command -v systemctl >/dev/null 2>&1; then
+      sudo -n systemctl start docker >/dev/null 2>&1 || true  # WSL2: start Docker Desktop on Windows instead
+    fi
     local retry=0
     while ! docker info >/dev/null 2>&1; do
       sleep 2
       retry=$((retry + 1))
       if [ "$retry" -ge 15 ]; then
-        echo -e "${RED}Error: Docker daemon is not running. Please start Docker Desktop.${RESET}"
+        echo -e "${RED}Error: Docker daemon is not running. Start Docker Desktop (macOS, Windows/WSL2) or: sudo systemctl start docker${RESET}"
         return 1
       fi
     done
   fi
 
-  docker compose up -d db
+  docker compose up -d db silo silo-init
   wait_for_port 5433 "Postgres" 15
 }
 
 stop_db() {
   echo -e "${CYAN}==> Stopping PostgreSQL container...${RESET}"
-  docker compose stop db 2>/dev/null || true
+  docker compose stop db silo 2>/dev/null || true
 }
 
 reset_db() {
@@ -127,7 +166,21 @@ start_worker_fg() {
   exec uv run python -m kg.worker
 }
 
+ensure_frontend_deps() {
+  local fe_dir="$ROOT_DIR/src/frontend"
+  if command -v pnpm >/dev/null 2>&1; then
+    if [ ! -f "$fe_dir/node_modules/.modules.yaml" ] || [ "$fe_dir/pnpm-lock.yaml" -nt "$fe_dir/node_modules/.modules.yaml" ] || [ "$fe_dir/package.json" -nt "$fe_dir/node_modules/.modules.yaml" ]; then
+      echo -e "${CYAN}==> Syncing frontend dependencies (pnpm)...${RESET}"
+      (cd "$fe_dir" && CI=true pnpm install --prefer-offline)
+    fi
+  elif [ ! -d "$fe_dir/node_modules" ]; then
+    echo -e "${CYAN}==> Installing frontend dependencies (npm)...${RESET}"
+    (cd "$fe_dir" && npm install)
+  fi
+}
+
 start_frontend_fg() {
+  ensure_frontend_deps
   echo -e "${CYAN}==> Starting Frontend in foreground on http://localhost:5173...${RESET}"
   cd "$ROOT_DIR/src/frontend"
   if command -v pnpm >/dev/null 2>&1; then
@@ -139,6 +192,8 @@ start_frontend_fg() {
 
 start_all_bg() {
   echo -e "${BOLD}==> Starting all Text-to-Model services...${RESET}"
+
+  check_poppler
 
   # 1. Start DB
   start_db
@@ -170,11 +225,12 @@ start_all_bg() {
   if is_port_in_use 5173; then
     echo -e "${YELLOW}Frontend already running on port 5173.${RESET}"
   else
+    ensure_frontend_deps
     echo -e "${CYAN}==> Starting Frontend in background (log: frontend.log)...${RESET}"
     if command -v pnpm >/dev/null 2>&1; then
-      (cd "$ROOT_DIR/src/frontend" && nohup pnpm dev > "$FRONTEND_LOG" 2>&1 & echo $! > "$FRONTEND_PID_FILE")
+      (cd "$ROOT_DIR/src/frontend" && nohup pnpm dev </dev/null > "$FRONTEND_LOG" 2>&1 & echo $! > "$FRONTEND_PID_FILE")
     else
-      (cd "$ROOT_DIR/src/frontend" && nohup npm run dev > "$FRONTEND_LOG" 2>&1 & echo $! > "$FRONTEND_PID_FILE")
+      (cd "$ROOT_DIR/src/frontend" && nohup npm run dev </dev/null > "$FRONTEND_LOG" 2>&1 & echo $! > "$FRONTEND_PID_FILE")
     fi
     wait_for_port 5173 "Vite Frontend" 15
   fi
@@ -197,11 +253,7 @@ stop_all() {
     rm -f "$FRONTEND_PID_FILE"
   fi
   # Catch any lingering process on 5173
-  local p_5173
-  p_5173=$(lsof -ti :5173 2>/dev/null || true)
-  if [ -n "$p_5173" ]; then
-    kill -9 $p_5173 2>/dev/null || true
-  fi
+  kill_port 5173
 
   # Stop Worker
   if [ -f "$WORKER_PID_FILE" ]; then
@@ -227,11 +279,7 @@ stop_all() {
     rm -f "$API_PID_FILE"
   fi
   # Catch any lingering process on 8000
-  local p_8000
-  p_8000=$(lsof -ti :8000 2>/dev/null || true)
-  if [ -n "$p_8000" ]; then
-    kill -9 $p_8000 2>/dev/null || true
-  fi
+  kill_port 8000
 
   # Stop Docker DB
   stop_db

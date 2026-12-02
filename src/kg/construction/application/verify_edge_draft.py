@@ -181,7 +181,8 @@ def review_edge_draft(uow: ConstructionUnitOfWork, graph, intake, embedder, crit
                 "passage": by_id[edge.passage_id]["position"], "doubts": last.get("flags", [])}
     outcome, history = review(relation, last.get("critic") or {}, set(last.get("evidence", [])), generator, critic,
                               tools, settings.REVIEW_ROUNDS,
-                              lambda pos: {"passage_ids": [by_pos[pos]["id"]], "text": by_pos[pos]["text"]})
+                              lambda pos: {"passage_ids": [by_pos[pos]["id"]], "text": by_pos[pos]["text"]},
+                              settings.REVIEW_PRELOAD)
     with uow:
         edge = uow.edge_drafts.get(edge_id)
         edge.record_review(attempt, outcome, review=history, widen_search=tools.log)

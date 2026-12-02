@@ -15,6 +15,7 @@ dependencies = [
     "deepagents==0.7.42",
     "langchain-anthropic==1.7.13",
     "langchain-openai==1.8.5",
+    "boto3>=1.35",
 ]
 
 [project.optional-dependencies]

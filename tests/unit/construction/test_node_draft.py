@@ -183,3 +183,24 @@ def test_cancel_discards_open_drafts(state):
 def test_cancel_rejected_for_final_drafts(state):
     with pytest.raises(Rejected):
         draft(state).cancel()
+
+
+# C7 shortcut: a draft whose name and type match an Active node skips Agent 2
+def test_accept_known_skips_the_critic_and_cites_its_scope():
+    d = NodeDraft.generate("d1", "b1", "doc1", 1, CAND, scope=["p1", "p2"])
+    d.events.clear()
+    d.accept_known(1, "n9")
+    e = d.events[0]
+    assert d.state == "Accepted" and e.name == "NodeDraftAccepted"
+    assert e.data["known_node_id"] == "n9" and e.data["passage_ids"] == ["p1", "p2"]
+
+
+def test_accept_known_needs_a_scope():
+    with pytest.raises(Rejected, match="no scope"):
+        draft().accept_known(1, "n9")
+
+
+@pytest.mark.parametrize("state", ["Accepted", "Rejected", "HeldOut"])
+def test_accept_known_rejected_outside_generated(state):
+    with pytest.raises(Rejected):
+        draft(state).accept_known(len(draft(state).attempts), "n9")

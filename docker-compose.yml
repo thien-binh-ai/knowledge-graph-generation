@@ -10,27 +10,49 @@ services:
       test: ["CMD", "pg_isready", "-U", "kg"]
       interval: 2s
       retries: 15
+  silo:  # S3-compatible object storage for PDFs (MinIO fork: pgsty/silo)
+    image: pgsty/silo:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${SILO_USER:-certabot}
+      MINIO_ROOT_PASSWORD: ${SILO_PASSWORD:-cse123456}
+    ports: ["9000:9000", "9001:9001"]
+    volumes: ["silo:/data"]
+  silo-init:  # one-shot: create the "documents" bucket
+    image: pgsty/silo:latest
+    entrypoint: ["sh", "-c", "until mc alias set silo http://silo:9000 \"$$U\" \"$$P\"; do sleep 1; done && mc mb -p silo/documents"]
+    environment:
+      U: ${SILO_USER}
+      P: ${SILO_PASSWORD}
+    depends_on: [silo]
+  # api and worker read the same .env as ./dev.sh (LLM keys, SILO_*, KG_*); `environment` below only
+  # overrides what differs inside the compose network: localhost there is the container, not the host.
   api:
     build: .
+    env_file: [{path: .env, required: false}]
     environment:
       DATABASE_URL: postgresql+psycopg://kg:kg@db:5432/kg
+      SILO_ENDPOINT: http://silo:9000
     ports: ["8000:8000"]
     depends_on:
       db: {condition: service_healthy}
+      silo-init: {condition: service_completed_successfully}
   worker:
     build:
       context: .
       args: {EXTRAS: "[ml]"}
     command: ["python", "-m", "kg.worker"]
+    env_file: [{path: .env, required: false}]
     environment:
       DATABASE_URL: postgresql+psycopg://kg:kg@db:5432/kg
-      KG_LLM_BASE_URL: ${KG_LLM_BASE_URL:-http://host.docker.internal:11434/v1}
-      KG_LLM_MODEL: ${KG_LLM_MODEL:-qwen2.5:14b-instruct}
-      KG_LLM_API_KEY: ${KG_LLM_API_KEY:-}
+      SILO_ENDPOINT: http://silo:9000
+      KG_LLM_BASE_URL: ${KG_LLM_BASE_URL:-http://host.docker.internal:11434/v1}  # only for KG_LLM_PROVIDER=openai
       HF_HOME: /models
+    extra_hosts: ["host.docker.internal:host-gateway"]  # Linux has no host.docker.internal by default
     volumes: ["models:/models"]  # Hugging Face model cache survives restarts
     depends_on:
       api: {condition: service_started}  # the api container runs the migrations
 
 volumes:
   models:
+  silo:

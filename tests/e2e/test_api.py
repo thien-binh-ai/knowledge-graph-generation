@@ -9,8 +9,16 @@ LOGIN = "The login request timeout must be under 5 s."
 BAD = "The login request timeout must be under 5 s except on Mondays when it is fifty minutes."
 
 
-def client(db):
+def raw_client(db):
     return TestClient(create_app(db))
+
+
+def client(db):
+    c = TestClient(create_app(db))
+    r = c.post("/auth/login", json={"username": "admin", "password": "cse123456"})
+    assert r.status_code == 200, r.text
+    c.headers.update({"Authorization": f"Bearer {r.json()['token']}"})
+    return c
 
 
 def upload(c, content: bytes, name="a.txt") -> str:
@@ -53,7 +61,7 @@ def test_delete_document(db):  # C4
     p.run()
     assert c.delete(f"/documents/{doc_id}").status_code == 204
     p.run()
-    assert p.one("select state from nodes") == "Retired"
+    assert p.one("select state from nodes") == "Active"  # the graph only grows
     assert c.delete(f"/documents/{doc_id}").status_code == 409
     assert c.delete("/documents/01900000-0000-7000-8000-000000000000").status_code == 404
 
@@ -198,7 +206,6 @@ def test_chat_fast_path_verifies_the_users_data(db, monkeypatch):  # POST /chat,
     llm = ScriptedLlm(goal=[{"goal": "login limit"}], pick=[], verify=[], reply=[])
     c, p, done, worker = _fast_setup(db, monkeypatch, llm)
     try:
-        node = p.one("select id::text from nodes where state = 'Active' limit 1")
         llm.by_prompt["pick"] = [{"user_data": True, "targets": ["n1"]}]  # short ids; the only candidate
         llm.by_prompt["verify"] = [{"r": "t", "tree": {"op": "and", "r": "t", "children": [
             {"c": 1, "var": "login time", "v": "3 s", "r": "t"}]}}]
@@ -218,7 +225,6 @@ def test_chat_fast_path_reply_that_contradicts_verify_is_not_shown(db, monkeypat
     llm = ScriptedLlm(goal=[{"goal": "login limit"}], pick=[], verify=[], reply=[])
     c, p, done, worker = _fast_setup(db, monkeypatch, llm)
     try:
-        node = p.one("select id::text from nodes where state = 'Active' limit 1")
         llm.by_prompt["pick"] = [{"user_data": True, "targets": ["n1"]}]  # short ids; the only candidate
         llm.by_prompt["verify"] = [{"r": "u", "tree": {"op": "and", "r": "u", "children": [
             {"c": 1, "var": "login time", "v": "", "r": "u"}]}}]
@@ -272,3 +278,145 @@ def test_graph_pages_search_detail_and_neighbors(db):  # GET /graph/nodes paging
     assert [n["id"] for n in hood["nodes"]] == [hits[0]["id"]] and hood["relations"] == []
     rels = c.get("/graph/relations").json()
     assert set(rels) >= {"relations", "total", "next_cursor"}
+
+
+def test_conversations_persisted_per_user(db, monkeypatch):
+    from kg.api import chat
+    from tests.fakes import ScriptedChatModel
+
+    c = client(db)
+    models = iter([
+        ScriptedChatModel([("Reply", {"status": "answered", "message": "First answer."})]),
+        ScriptedChatModel([("Reply", {"status": "answered", "message": "Second answer."})]),
+    ])
+    monkeypatch.setattr(chat, "_model", lambda: next(models))
+
+    r1 = c.post("/chat", data={"message": "Hello world", "user_id": "alice"})
+    assert r1.status_code == 200
+    body1 = r1.json()
+    conv_id = body1["conversation_id"]
+    assert conv_id and body1["reply"] == "First answer."
+
+    r2 = c.post("/chat", data={"message": "Follow up", "user_id": "alice", "conversation_id": conv_id})
+    assert r2.status_code == 200 and r2.json()["conversation_id"] == conv_id
+
+    # Isolated per user_id
+    alice_list = c.get("/conversations?user_id=alice").json()
+    assert len(alice_list) == 1 and alice_list[0]["id"] == conv_id and alice_list[0]["title"] == "Hello world"
+    assert c.get("/conversations?user_id=bob").json() == []
+    assert c.get(f"/conversations/{conv_id}?user_id=bob").status_code == 404
+
+    # Strict message order preserved
+    detail = c.get(f"/conversations/{conv_id}?user_id=alice").json()
+    assert [(t["role"], t["text"]) for t in detail["turns"]] == [
+        ("user", "Hello world"),
+        ("assistant", "First answer."),
+        ("user", "Follow up"),
+        ("assistant", "Second answer."),
+    ]
+
+    # Rename and delete
+    renamed = c.patch(f"/conversations/{conv_id}", json={"user_id": "alice", "title": "Renamed chat"})
+    assert renamed.status_code == 200 and renamed.json()["title"] == "Renamed chat"
+    assert c.delete(f"/conversations/{conv_id}?user_id=bob").status_code == 404
+    assert c.delete(f"/conversations/{conv_id}?user_id=alice").status_code == 204
+    assert c.get("/conversations?user_id=alice").json() == []
+
+
+def test_auth_and_role_authorization(db):
+    anon = raw_client(db)
+    # Public health endpoint works without auth
+    assert anon.get("/health").status_code == 200
+
+    # Protected endpoints reject unauthenticated requests with 401
+    for path in ("/documents", "/review/held-out", "/graph/nodes", "/auth/me", "/auth/users"):
+        assert anon.get(path).status_code == 401
+
+    # Wrong password rejected
+    assert anon.post("/auth/login", json={"username": "admin", "password": "wrong"}).status_code == 401
+
+    # Seeded ADMIN logs in and accesses admin endpoints
+    admin_res = anon.post("/auth/login", json={"username": "admin", "password": "cse123456"})
+    assert admin_res.status_code == 200
+    admin_body = admin_res.json()
+    assert admin_body["user"]["username"] == "admin" and admin_body["user"]["role"] == "ADMIN"
+    admin_headers = {"Authorization": f"Bearer {admin_body['token']}"}
+    assert anon.get("/documents", headers=admin_headers).status_code == 200
+    assert anon.get("/review/held-out", headers=admin_headers).status_code == 200
+    assert anon.get("/graph/nodes", headers=admin_headers).status_code == 200
+    assert anon.get("/auth/users", headers=admin_headers).status_code == 200
+
+    # Self-registered USER gets role USER and is forbidden from ADMIN endpoints (403)
+    user_res = anon.post("/auth/register", json={"username": "student1", "password": "password123"})
+    assert user_res.status_code == 201
+    user_body = user_res.json()
+    assert user_body["user"]["role"] == "USER"
+    user_headers = {"Authorization": f"Bearer {user_body['token']}"}
+    assert anon.get("/auth/me", headers=user_headers).json()["role"] == "USER"
+    for path in ("/documents", "/review/held-out", "/graph/nodes", "/auth/users"):
+        assert anon.get(path, headers=user_headers).status_code == 403
+
+    # USER conversations are scoped to authenticated user's id (cannot spoof another user_id)
+    conv = anon.post("/conversations", json={"user_id": "someone-else", "title": "My chat"}, headers=user_headers)
+    assert conv.status_code == 201
+    assert conv.json()["user_id"] == user_body["user"]["id"]
+    assert len(anon.get("/conversations?user_id=someone-else", headers=user_headers).json()) == 1
+
+    # Logout revokes session token
+    assert anon.post("/auth/logout", headers=user_headers).status_code == 204
+    assert anon.get("/auth/me", headers=user_headers).status_code == 401
+
+
+def test_chat_persists_user_and_error_reply_on_llm_failure(db, monkeypatch):
+    from kg.api import chat
+    from kg.harness.runner import Harness
+
+    def failing_run(self, *args, **kwargs):
+        err = Exception("quota exceeded")
+        err.status_code = 402
+        err.body = {"error": {"type": "quota_exceeded_error", "message": "Monthly quota reached"}}
+        raise err
+
+    anon = raw_client(db)
+    reg = anon.post("/auth/register", json={"username": "student_err", "password": "password123"}).json()
+    headers = {"Authorization": f"Bearer {reg['token']}"}
+    monkeypatch.setattr(chat, "_model", lambda: object())
+    monkeypatch.setattr(Harness, "run", failing_run)
+
+    res = anon.post("/chat", data={"message": "Học bổng loại 1 cần GPA bao nhiêu?"}, headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "error" and "402" in body["reply"] and body["conversation_id"]
+
+    # Reloading history from DB returns BOTH the user's question and the assistant error reply
+    conv = anon.get(f"/conversations/{body['conversation_id']}", headers=headers).json()
+    assert [(t["role"], t["status"]) for t in conv["turns"]] == [("user", None), ("assistant", "error")]
+    assert conv["turns"][0]["text"] == "Học bổng loại 1 cần GPA bao nhiêu?"
+    assert "Monthly quota reached" in conv["turns"][1]["text"]
+
+
+def test_view_document_file_and_text(db):  # the viewer: original file inline, extracted passages
+    c, p = client(db), Pipeline(db)
+    doc_id = upload(c, LOGIN.encode(), "rules.txt")
+    p.run()
+    f = c.get(f"/documents/{doc_id}/file")
+    assert f.status_code == 200 and f.content == LOGIN.encode()
+    assert f.headers["content-disposition"].startswith("inline") and "text/plain" in f.headers["content-type"]
+    assert f.headers["x-content-type-options"] == "nosniff"
+    body = c.get(f"/documents/{doc_id}/passages").json()
+    assert body["filename"] == "rules.txt" and body["version"] == 1 and body["passages"] == [LOGIN]
+
+
+def test_word_file_is_downloaded_not_shown(db):
+    c = client(db)
+    doc_id = upload(c, LOGIN.encode(), "rules.docx")
+    assert c.get(f"/documents/{doc_id}/file").headers["content-disposition"].startswith("attachment")
+
+
+def test_viewer_needs_admin_and_a_live_document(db):
+    assert raw_client(db).get("/documents/01900000-0000-7000-8000-000000000000/file").status_code == 401
+    c = client(db)
+    assert c.get("/documents/01900000-0000-7000-8000-000000000000/file").status_code == 404
+    doc_id = upload(c, LOGIN.encode())
+    c.delete(f"/documents/{doc_id}")
+    assert c.get(f"/documents/{doc_id}/passages").status_code == 404

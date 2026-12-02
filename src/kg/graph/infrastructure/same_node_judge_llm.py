@@ -39,6 +39,11 @@ _SYSTEM = (
 )
 
 
+def _full(name) -> str:
+    """The whole name, qualifier included; only case and spacing ignored."""
+    return " ".join(str(name or "").lower().split())
+
+
 class LlmSameNodeJudge:
     def __init__(self, llm: LlmGateway):
         self._llm = llm
@@ -77,12 +82,20 @@ class LlmSameNodeJudge:
         others, ten levels of one scale swayed the model into refusing the one node that matched, which it
         accepted every time it saw that node alone. The other nodes are judged together in one call: they
         merged in under a quarter of cases, and one call per node cost ten calls per commit."""
-        alone = [i for i, n in enumerate(nodes) if same_name(core_name(n.name), core_name(candidate.get("name", "")))]
-        rest = [i for i in range(len(nodes)) if i not in alone]
+        verdicts, reasons = [False] * len(nodes), [""] * len(nodes)
+        # The very same name, qualifier included, is the same node with no call: in four reference builds the
+        # judge merged every such pair (the type label differing or not), 254 of 254. The draft then has its
+        # node, so the other near nodes are not judged together either: that call merged one more node in 5 of
+        # 254 such commits, a duplicate the next commit near it can still merge.
+        exact = [i for i, n in enumerate(nodes) if settings.JUDGE_EXACT_NAME and _full(n.name) == _full(candidate.get("name"))]
+        for i in exact:
+            verdicts[i], reasons[i] = True, "the same name"
+        alone = [i for i, n in enumerate(nodes)
+                 if i not in exact and same_name(core_name(n.name), core_name(candidate.get("name", "")))]
+        rest = [] if exact else [i for i in range(len(nodes)) if i not in alone]
         jobs = [[i] for i in alone] + ([rest] if rest else [])
         with ThreadPoolExecutor(max_workers=max(1, min(len(jobs), settings.JUDGE_PARALLEL))) as pool:
             results = list(pool.map(lambda job: self._group(candidate, [nodes[i] for i in job], terms), jobs))
-        verdicts, reasons = [False] * len(nodes), [""] * len(nodes)
         for job, (oks, whys) in zip(jobs, results):
             for i, ok, why in zip(job, oks, whys):
                 verdicts[i], reasons[i] = ok, why

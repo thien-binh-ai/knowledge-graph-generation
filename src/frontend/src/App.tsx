@@ -1,11 +1,8 @@
-import React, { useEffect, useState } from 'react'
-import { Navigate, Route, Routes, useLocation } from 'react-router'
-import { AssistantChat } from './components/AssistantChat'
-import { DocumentManager } from './components/DocumentManager'
-import { GraphExplorer } from './components/GraphExplorer'
-import { Navbar } from './components/Navbar'
-import { ReviewQueue } from './components/ReviewQueue'
-import { DocumentRecord } from './types'
+import React, { useState } from 'react'
+import { Navigate, Route, Routes } from 'react-router'
+import { AdminPage } from './pages/AdminPage'
+import { LoginPage } from './pages/LoginPage'
+import { UserChatPage } from './pages/UserChatPage'
 
 interface Toast {
   id: string
@@ -14,27 +11,7 @@ interface Toast {
 }
 
 export const App: React.FC = () => {
-  const { pathname } = useLocation()
   const [toasts, setToasts] = useState<Toast[]>([])
-  const [heldOutCount, setHeldOutCount] = useState<number>(0)
-
-  // Persist tracked documents in localStorage for convenience during testing
-  const [documents, setDocuments] = useState<DocumentRecord[]>(() => {
-    try {
-      const saved = localStorage.getItem('kg_docs')
-      return saved ? JSON.parse(saved) : []
-    } catch {
-      return []
-    }
-  })
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('kg_docs', JSON.stringify(documents))
-    } catch (e) {
-      console.error(e)
-    }
-  }, [documents])
 
   const showToast = (message: string, type: 'success' | 'error' | 'info' = 'info') => {
     const id = Math.random().toString(36).substring(2, 9)
@@ -46,25 +23,25 @@ export const App: React.FC = () => {
 
   return (
     <div className="app">
-      <Navbar heldOutCount={heldOutCount} />
+      <Routes>
+        {/* Authentication */}
+        <Route path="/login" element={<LoginPage showToast={showToast} />} />
 
-      <main className={`container${pathname === '/assistant' ? ' container-chat' : pathname === '/graph' ? ' container-wide' : ''}`}>
-        <Routes>
-          <Route path="/documents" element={
-          <>
-            <DocumentManager documents={documents} setDocuments={setDocuments} showToast={showToast} />
-            {/* Held-out drafts live with their documents; the section shows only when something waits for review */}
-            <section className="review-section" hidden={heldOutCount === 0}>
-              <h2 className="section-title">Needs review <span className="nav-count">{heldOutCount}</span></h2>
-              <ReviewQueue showToast={showToast} onQueueUpdate={setHeldOutCount} />
-            </section>
-          </>
-          } />
-          <Route path="/assistant" element={<AssistantChat showToast={showToast} />} />
-          <Route path="/graph" element={<GraphExplorer showToast={showToast} />} />
-          <Route path="*" element={<Navigate to="/documents" replace />} />
-        </Routes>
-      </main>
+        {/* User page: standalone chat frame + DB-backed conversation history sidebar */}
+        <Route path="/user" element={<UserChatPage showToast={showToast} />} />
+        <Route path="/user/*" element={<Navigate to="/user" replace />} />
+
+        {/* Admin page: document loading, review queue, and knowledge graph */}
+        <Route path="/admin/*" element={<AdminPage showToast={showToast} />} />
+
+        {/* Convenience redirects */}
+        <Route path="/" element={<Navigate to="/user" replace />} />
+        <Route path="/chat" element={<Navigate to="/user" replace />} />
+        <Route path="/assistant" element={<Navigate to="/user" replace />} />
+        <Route path="/documents" element={<Navigate to="/admin" replace />} />
+        <Route path="/graph" element={<Navigate to="/admin/graph" replace />} />
+        <Route path="*" element={<Navigate to="/user" replace />} />
+      </Routes>
 
       {/* Floating Toast Alerts */}
       <div className="toasts" role="status" aria-live="polite">
@@ -75,4 +52,5 @@ export const App: React.FC = () => {
     </div>
   )
 }
+
 export default App

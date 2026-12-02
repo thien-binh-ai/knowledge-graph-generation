@@ -2,6 +2,7 @@
 Tables come back one line per row in the form intake's table rows use, so a scanned table is read like a text one."""
 
 import base64
+import hashlib
 import subprocess
 import tempfile
 from pathlib import Path
@@ -28,12 +29,21 @@ def render_page(pdf: bytes, page: int, dpi: int = 200) -> bytes:
         return (Path(d) / "out.png").read_bytes()
 
 
+PAGE_CACHE_MAX = 5_000  # pages kept by one OCR client
+
+
 class AnthropicOcr:
     def __init__(self, model: str = settings.OCR_CLAUDE_MODEL, client=None, render=render_page):
-        self._client = client or anthropic.Anthropic()
+        self._client = client or anthropic.Anthropic(timeout=settings.LLM_TIMEOUT)  # see llm_anthropic.py
         self._model, self._render = model, render
+        self._read: dict[tuple[str, int], str] = {}  # (sha256 of the PDF, page) → its text
 
     def page_text(self, pdf: bytes, page: int) -> str:
+        """A page read once is kept while the worker runs. When one page of a scan fails, the outbox retries the
+        whole parse, and the same file is often uploaded again: neither asks the model for a page it already read."""
+        key = (hashlib.sha256(pdf).hexdigest(), page)
+        if key in self._read:
+            return self._read[key]
         image = base64.standard_b64encode(self._render(pdf, page)).decode()
         response = self._client.messages.create(
             model=self._model,
@@ -46,4 +56,8 @@ class AnthropicOcr:
         if response.stop_reason in ("refusal", "max_tokens"):
             # raising fails the parse event, which the outbox retries (A15)
             raise RuntimeError(f"OCR stopped with {response.stop_reason} (request {response._request_id})")
-        return "".join(b.text for b in response.content if b.type == "text")
+        text = "".join(b.text for b in response.content if b.type == "text")
+        if len(self._read) >= PAGE_CACHE_MAX:
+            self._read.clear()  # shortcut: drop all when full
+        self._read[key] = text
+        return text

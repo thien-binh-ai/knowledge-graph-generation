@@ -78,10 +78,8 @@ class SourceDocument:
             self._emit("DocumentParsed", version=self.current.number, passage_ids=ids)  # P1: all passages
             return
         old = {p.id for p in built.passages}
-        removed = [p.id for p in built.passages if p.id not in set(ids)]
+        # The graph only grows: passages dropped by the new version keep their nodes (no PassagesRemoved)
         self._emit("ChangedPassagesDetected", version=self.current.number, passage_ids=[i for i in ids if i not in old])
-        if removed:
-            self._emit("PassagesRemoved", passage_ids=removed)  # P3
 
     def parse_failed(self, reason: str) -> None:
         self.check_parse()
@@ -130,6 +128,4 @@ class SourceDocument:
         was = self.state
         self.state, self.pending = "Deleted", None
         self._emit("DocumentDeleted", was=was)  # P14 cancels a running batch
-        live = next((v.passages for v in reversed(self.versions) if v.passages), None)
-        if live:
-            self._emit("PassagesRemoved", passage_ids=[p.id for p in live])  # P3
+        # The graph only grows: the nodes and relations drafted from this document stay (no PassagesRemoved)

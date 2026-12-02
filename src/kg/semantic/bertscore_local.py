@@ -2,6 +2,8 @@ import threading
 
 from kg.shared import settings
 
+SCORE_CACHE_MAX = 50_000  # scored pairs kept by one scorer (two short strings and two floats each)
+
 
 def _device() -> str:
     """CUDA, else CPU. MPS is not picked by default: on real (draft, span) pairs of 150–650 tokens on an
@@ -25,8 +27,20 @@ class LocalBertScorer:
         tok = self._scorer._tokenizer
         tok.model_max_length = min(tok.model_max_length, 512)
         self._lock = threading.Lock()  # one torch model shared by the worker threads
+        self._scored: dict[tuple[str, str], tuple[float, float]] = {}
 
     def score(self, candidate: str, reference: str) -> tuple[float, float]:
+        """The model is deterministic, so a pair scored before gives the same (P, R): it is kept. This is the
+        slowest step of a build (3-7 s a pair on CPU, one pair at a time), and in the builds measured 42% of the
+        calls repeated an earlier pair: a draft with one paraphrased fact scores that fact against its window for
+        precision and again for recall, and a revised draft re-checks the facts it kept."""
+        key = (candidate, reference)
+        if key in self._scored:
+            return self._scored[key]
         with self._lock:
-            p, r, _ = self._scorer.score([candidate], [reference])
-        return float(p[0]), float(r[0])
+            if key not in self._scored:  # another lane may have scored it while this one waited for the model
+                p, r, _ = self._scorer.score([candidate], [reference])
+                if len(self._scored) >= SCORE_CACHE_MAX:
+                    self._scored.clear()  # shortcut: drop all when full, like the critic's window cache
+                self._scored[key] = (float(p[0]), float(r[0]))
+            return self._scored[key]

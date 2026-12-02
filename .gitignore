@@ -14,3 +14,7 @@ backups/
 *.sql
 # per-database eval data: relation ids belong to one local build
 eval/labels/
+
+# local outputs and docs, not part of the repo
+Claude outputs/
+docs/
