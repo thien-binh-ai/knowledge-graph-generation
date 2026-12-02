@@ -1,35 +1,45 @@
 #!/usr/bin/env bash
-# Deploy the `latest` GHCR images to one server running Docker Compose.
+# Deploy the GHCR images to one server running Docker Compose, through a jump host.
 #
-# Usage: ./deploy.sh            (no arguments)
+# Two SSH logins, both with a password, both run from this machine (the GitHub runner):
+#   login 1: JUMP_USER@JUMP_HOST        (JUMP_PASSWORD)
+#   login 2: DEPLOY_USER@DEPLOY_HOST    (DEPLOY_PASSWORD), tunnelled through login 1
+# The two logins are opened once and reused for every command (SSH multiplexing). Nothing has to be
+# installed on the jump host. Without JUMP_HOST the server is reached directly (login 2 only).
+#
+# On the server, in DEPLOY_PATH: write docker-compose.yml and .env, docker login ghcr.io, docker compose pull,
+# run the migrations, docker compose up -d, wait until every service is healthy.
+#
+# Usage: ./deploy.sh
 # Reads from the environment:
-#   DEPLOY_HOST, DEPLOY_USER, DEPLOY_PATH   where to deploy (DEPLOY_PORT, default 22)
-#   JUMP_HOST, JUMP_USER, JUMP_PORT         optional jump host / bastion in front of the target
-#   JUMP_MODE                               nested (default): SSH to the jump host, then from there to the target,
-#                                           with the jump host's own key, as you would by hand (2 SSH logins);
-#                                           proxy: one tunnelled connection (ssh -J), the deploy key on both hosts
-#   JUMP_FORWARD_AGENT                      true: nested mode lends the deploy key to the second hop (ssh -A)
-#   GHCR_USER, GHCR_TOKEN                   registry login (token with read:packages)
-#   ENV_FILE                                production env file (default .env.production)
-#   HEALTH_TIMEOUT                          seconds to wait for healthy services (default 900;
-#                                           the worker downloads its models on first start)
-# Contains no secret and asks for no password: SSH uses your agent/key, the token goes over stdin.
+#   JUMP_HOST, JUMP_USER, JUMP_PASSWORD, JUMP_PORT (22)        login 1 (leave JUMP_HOST empty for none)
+#   DEPLOY_HOST, DEPLOY_USER, DEPLOY_PASSWORD, DEPLOY_PORT (22) login 2
+#   DEPLOY_PATH                                                folder on the server (relative = under ~)
+#   GHCR_USER, GHCR_TOKEN                                      registry login (token with read:packages)
+#   ENV_FILE                                                   the app's .env for the server (default .env.production)
+#   KNOWN_HOSTS                                                pinned host keys (hosts not listed: trust on first use)
+#   HEALTH_TIMEOUT                                             seconds to wait for healthy services (default 900;
+#                                                              the worker downloads its models on first start)
+# Needs sshpass. Passwords are handed to sshpass through files (mode 600), never on a command line.
 set -euo pipefail
 
 cd "$(dirname "$0")"
 ENV_FILE="${ENV_FILE:-.env.production}"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-900}"
+JUMP_PORT="${JUMP_PORT:-22}"
+DEPLOY_PORT="${DEPLOY_PORT:-22}"
 # Values in the env file that must not be empty
 REQUIRED_ENV_KEYS=(POSTGRES_PASSWORD SILO_USER SILO_PASSWORD ANTHROPIC_API_KEY)
 
 fail() { echo "deploy: $*" >&2; exit 1; }
 
 # --- 1. checks --------------------------------------------------------------------------------------------
+required=(DEPLOY_HOST DEPLOY_USER DEPLOY_PASSWORD DEPLOY_PATH GHCR_USER GHCR_TOKEN)
+[ -n "${JUMP_HOST:-}" ] && required+=(JUMP_USER JUMP_PASSWORD)
 missing=()
-for v in DEPLOY_HOST DEPLOY_USER DEPLOY_PATH GHCR_USER GHCR_TOKEN; do
-  [ -n "${!v:-}" ] || missing+=("$v")
-done
-[ ${#missing[@]} -eq 0 ] || fail "missing environment variables: ${missing[*]}"
+for v in "${required[@]}"; do [ -n "${!v:-}" ] || missing+=("$v"); done
+[ ${#missing[@]} -eq 0 ] || fail "missing settings: ${missing[*]}"
+command -v sshpass >/dev/null || fail "sshpass is not installed (apt-get install sshpass / brew install sshpass)"
 [ -f "$ENV_FILE" ] || fail "env file not found: $ENV_FILE"
 [ -f docker-compose.yml ] || fail "docker-compose.yml not found"
 
@@ -41,51 +51,69 @@ done
 unset val
 [ ${#empty[@]} -eq 0 ] || fail "empty required values in $ENV_FILE: ${empty[*]}"
 
-TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
-OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3)
-# Quotes a string for the shell on the far side (POSIX sh, not only bash)
-shq() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+# --- 2. the two SSH logins ----------------------------------------------------------------------------------
+WORK="$(mktemp -d)"
+umask 077
+printf '%s' "$DEPLOY_PASSWORD" > "$WORK/deploy.pass"
+if [ -n "${JUMP_HOST:-}" ]; then printf '%s' "$JUMP_PASSWORD" > "$WORK/jump.pass"; fi
 
-if [ -z "${JUMP_HOST:-}" ]; then
-  on_server() { ssh "${OPTS[@]}" -p "${DEPLOY_PORT:-22}" "$TARGET" "$1"; }
-else
-  [ -n "${JUMP_USER:-}" ] || fail "JUMP_HOST is set but JUMP_USER is not"
-  JUMP="${JUMP_USER}@${JUMP_HOST}"
-  case "${JUMP_MODE:-nested}" in
-    nested)
-      # 2 SSH logins, as by hand: runner -> jump host, then jump host -> target. The second login uses the jump
-      # host's own key and known_hosts; the runner only needs the jump host's host key and its key on the jump host.
-      FWD=(); [ "${JUMP_FORWARD_AGENT:-false}" = true ] && FWD=(-A)
-      INNER="ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -p ${DEPLOY_PORT:-22} $(shq "$TARGET")"
-      on_server() { ssh "${OPTS[@]}" ${FWD[@]+"${FWD[@]}"} -p "${JUMP_PORT:-22}" "$JUMP" "$INNER $(shq "$1")"; }
-      echo "==> SSH: runner -> $JUMP:${JUMP_PORT:-22} -> $TARGET:${DEPLOY_PORT:-22} (2 logins)" ;;
-    proxy)
-      # one connection tunnelled through the jump host: the deploy key and both host keys are checked on the runner
-      on_server() { ssh "${OPTS[@]}" -J "$JUMP:${JUMP_PORT:-22}" -p "${DEPLOY_PORT:-22}" "$TARGET" "$1"; }
-      echo "==> SSH: runner -> $TARGET:${DEPLOY_PORT:-22} through $JUMP:${JUMP_PORT:-22} (ssh -J)" ;;
-    *) fail "JUMP_MODE must be nested or proxy, not ${JUMP_MODE}" ;;
-  esac
-fi
-RPATH="$(printf '%q' "$DEPLOY_PATH")"
+# host keys given in KNOWN_HOSTS must match; a host not listed there is trusted on first use
+: > "$WORK/known_hosts"
+if [ -n "${KNOWN_HOSTS:-}" ] && [ -s "$KNOWN_HOSTS" ]; then cp "$KNOWN_HOSTS" "$WORK/known_hosts"; fi
+HOSTKEY=(-o "UserKnownHostsFile=$WORK/known_hosts" -o StrictHostKeyChecking=accept-new)
+# password logins only: no agent, no keys, one try (a wrong password fails at once instead of hanging)
+AUTH=(-o PreferredAuthentications=password,keyboard-interactive -o PubkeyAuthentication=no
+      -o NumberOfPasswordPrompts=1 -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=3)
+# every command reuses the logins opened by the first one
+MUX=(-o ControlMaster=auto -o "ControlPath=$WORK/cm-%C" -o ControlPersist=15m)
+
+TARGET="${DEPLOY_USER}@${DEPLOY_HOST}"
+TUNNEL=()
 if [ -n "${JUMP_HOST:-}" ]; then
-  ssh "${OPTS[@]}" -p "${JUMP_PORT:-22}" "$JUMP" true || fail "cannot reach the jump host $JUMP:${JUMP_PORT:-22} over SSH"
+  JUMP="${JUMP_USER}@${JUMP_HOST}"
+  # login 1 runs inside the ProxyCommand: its own sshpass answers the jump host's password prompt.
+  # printf %q quotes each word for the shell ssh runs the ProxyCommand with.
+  q() { printf '%q ' "$@"; }
+  PROXY="$(q sshpass -f "$WORK/jump.pass" ssh "${HOSTKEY[@]}" "${AUTH[@]}" -p "$JUMP_PORT" -W) %h:%p $(q "$JUMP")"
+  TUNNEL=(-o "ProxyCommand=$PROXY")
+  echo "==> SSH: runner -> $JUMP:$JUMP_PORT (login 1) -> $TARGET:$DEPLOY_PORT (login 2)"
+else
+  echo "==> SSH: runner -> $TARGET:$DEPLOY_PORT"
 fi
-on_server true || fail "cannot reach $TARGET over SSH${JUMP_HOST:+ from the jump host}"
+
+on_server() {
+  sshpass -f "$WORK/deploy.pass" ssh "${HOSTKEY[@]}" "${AUTH[@]}" "${MUX[@]}" ${TUNNEL[@]+"${TUNNEL[@]}"} \
+    -p "$DEPLOY_PORT" "$TARGET" "$1"
+}
+
+RPATH="$(printf '%q' "$DEPLOY_PATH")"
+remote() { on_server "cd $RPATH && $*"; }
+
+# On exit, also on failure: log out of the registry, close the logins, delete the password files
+LOGGED_IN=false
+cleanup() {
+  if [ "$LOGGED_IN" = true ]; then remote "docker logout ghcr.io >/dev/null 2>&1 || true" >/dev/null 2>&1 || true; fi
+  ssh -o "ControlPath=$WORK/cm-%C" -O exit -p "$DEPLOY_PORT" "$TARGET" >/dev/null 2>&1 || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+if [ -n "${JUMP_HOST:-}" ]; then
+  sshpass -f "$WORK/jump.pass" ssh "${HOSTKEY[@]}" "${AUTH[@]}" -p "$JUMP_PORT" "$JUMP" true \
+    || fail "login 1 failed: $JUMP:$JUMP_PORT (wrong JUMP_PASSWORD, or the jump host is unreachable)"
+  echo "login 1 (jump host): ok"
+fi
+on_server true || fail "login 2 failed: $TARGET:$DEPLOY_PORT${JUMP_HOST:+ through the jump host} (wrong DEPLOY_PASSWORD, or the server is unreachable from the jump host)"
+echo "login 2 (server): ok"
 on_server "docker compose version >/dev/null" || fail "docker compose is not available on $DEPLOY_HOST"
 
 COMMIT="${GITHUB_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
 echo "==> Deploying $COMMIT to $TARGET:$DEPLOY_PATH"
 
-# --- 2. upload compose file and env file --------------------------------------------------------------------
+# --- 3. upload compose file and env file --------------------------------------------------------------------
 on_server "mkdir -p $RPATH"
 on_server "cat > $RPATH/docker-compose.yml" < docker-compose.yml
 on_server "umask 077 && cat > $RPATH/.env.tmp && mv $RPATH/.env.tmp $RPATH/.env && chmod 600 $RPATH/.env" < "$ENV_FILE"
-
-remote() { on_server "cd $RPATH && $*"; }
-
-# --- 8. always log out of the registry on the server, also on failure ----------------------------------------
-cleanup() { remote "docker logout ghcr.io >/dev/null 2>&1 || true" || true; }
-trap cleanup EXIT
 
 show_failure() {
   echo "deploy: FAILED ($1)" >&2
@@ -99,23 +127,25 @@ show_failure() {
   exit 1
 }
 
-# --- 3. registry login (token over stdin) ---------------------------------------------------------------------
+# --- 4. registry login (token over stdin) ---------------------------------------------------------------------
+LOGGED_IN=true
 printf '%s' "$GHCR_TOKEN" | on_server "docker login ghcr.io -u $(printf '%q' "$GHCR_USER") --password-stdin" >/dev/null \
   || fail "docker login to ghcr.io failed on the server"
 
-# --- 4. pull the new images (without this the server keeps its old local `latest`) ----------------------------
+# --- 5. pull the new images (without this the server keeps its old local `latest`) ----------------------------
+echo "==> Pulling images"
 remote "docker compose pull --quiet" || show_failure "pull"
 
-# --- 5. migrations, before anything restarts; on failure the old containers keep running ----------------------
+# --- 6. migrations, before anything restarts; on failure the old containers keep running ----------------------
 echo "==> Running database migrations"
 remote "docker compose up -d --wait db" || show_failure "database did not become healthy"
 remote "docker compose run --rm migrate" || show_failure "migration failed; nothing was restarted"
 
-# --- 6. start the new version -------------------------------------------------------------------------------
+# --- 7. start the new version -------------------------------------------------------------------------------
 echo "==> Starting services"
 remote "docker compose up -d --remove-orphans" || show_failure "compose up"
 
-# --- 7. wait until every running service is healthy -----------------------------------------------------------
+# --- 8. wait until every running service is healthy -----------------------------------------------------------
 echo "==> Waiting for services to be healthy (timeout ${HEALTH_TIMEOUT}s)"
 deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
 while :; do
