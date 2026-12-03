@@ -31,7 +31,7 @@ All core services can be managed via `./dev.sh` (or `make`):
 
 | Component | Command | Port / Target |
 |---|---|---|
-| **Database** | `./dev.sh db` (or `docker compose up -d db`) | `localhost:5433` (Postgres 16 + pgvector) |
+| **Database** | `./dev.sh db` (or `docker compose up -d postgres-certabot2.0`) | `localhost:5433` (Postgres 16 + pgvector) |
 | **Migrations** | `./dev.sh migrate` (`uv run alembic upgrade head`) | Alembic migrations |
 | **Backend API** | `./dev.sh api` | `http://localhost:8000` (FastAPI + Swagger docs at `/docs`) |
 | **Worker** | `./dev.sh worker` (`uv run python -m kg.worker`) | Async event-driven outbox processor |
@@ -43,7 +43,7 @@ All core services can be managed via `./dev.sh` (or `make`):
 
 - **macOS / Linux**: `./dev.sh` works as is. Install poppler for scanned-PDF OCR (`pdftoppm`): `brew install poppler` or `sudo apt install poppler-utils`. `dev.sh start` warns when it is missing.
 - **Windows**: run everything inside WSL2 (Ubuntu) with Docker Desktop's WSL integration on, then follow the Linux steps. Native Windows shells cannot run `dev.sh`.
-- **Docker only** (any OS): `docker compose up --build`. The image installs poppler, and `api`/`worker` read `.env`; compose overrides `DATABASE_URL` and `SILO_ENDPOINT` to the in-network `db` and `silo` hosts.
+- **Docker only** (any OS): `docker compose up --build`. The image installs poppler, and `api`/`worker` read `.env`; compose overrides `DATABASE_URL` and `SILO_ENDPOINT` to the in-network `postgres-certabot2.0` and `silo` hosts.
 
 ---
 
