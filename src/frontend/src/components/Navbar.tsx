@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   FileText,
+  ListChecks,
   LogOut,
   MessageSquare,
   Monitor,
@@ -108,6 +109,10 @@ export const Navbar: React.FC<NavbarProps> = ({ heldOutCount = 0, user, onLogout
             <NavLink to="/admin/graph" className={({ isActive }) => `nav-tab ${isActive ? 'active' : ''}`}>
               <Network size={14} />
               <span>{t('nav.graph')}</span>
+            </NavLink>
+            <NavLink to="/admin/prompts" className={({ isActive }) => `nav-tab ${isActive ? 'active' : ''}`}>
+              <ListChecks size={14} />
+              <span>{t('nav.prompts')}</span>
             </NavLink>
           </nav>
         </div>

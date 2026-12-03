@@ -420,3 +420,42 @@ def test_viewer_needs_admin_and_a_live_document(db):
     doc_id = upload(c, LOGIN.encode())
     c.delete(f"/documents/{doc_id}")
     assert c.get(f"/documents/{doc_id}/passages").status_code == 404
+
+
+def test_prompt_tracking_and_excel_export(db):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    from kg.api.conversations import append_message, ensure_conversation
+
+    conv, _ = ensure_conversation(db, "alice", None, "What is the login timeout?")
+    append_message(db, conv, "user", "What is the login timeout?")
+    append_message(db, conv, "assistant", "Under 5 s.", status="answered")
+    append_message(db, conv, "user", "And on Mondays?")
+    other, _ = ensure_conversation(db, "bob", None, "Upload rules")
+    append_message(db, other, "user", "Upload rules")
+
+    anon = raw_client(db)
+    assert anon.get("/prompts").status_code == 401
+    user = anon.post("/auth/register", json={"username": "student2", "password": "password123"}).json()
+    assert anon.get("/prompts", headers={"Authorization": f"Bearer {user['token']}"}).status_code == 403
+
+    c = client(db)
+    page = c.get("/prompts").json()
+    assert page["total"] == 3
+    assert [p["text"] for p in page["prompts"]] == ["Upload rules", "And on Mondays?", "What is the login timeout?"]
+    first = page["prompts"][2]
+    assert (first["reply_status"], first["reply_text"]) == ("answered", "Under 5 s.")
+    assert page["prompts"][1]["reply_status"] is None
+    assert {u["user_id"]: u["prompts"] for u in page["users"]} == {"alice": 2, "bob": 1}
+
+    assert c.get("/prompts?user_id=alice&q=monday").json()["total"] == 1
+    assert c.get("/prompts?date_from=2000-01-01&date_to=2000-01-02").json()["total"] == 0
+    assert len(c.get("/prompts?limit=1&offset=1").json()["prompts"]) == 1
+
+    r = c.get("/prompts/export.xlsx?user_id=alice")
+    assert r.status_code == 200 and "attachment" in r.headers["content-disposition"]
+    ws = load_workbook(BytesIO(r.content)).active
+    rows = list(ws.iter_rows(values_only=True))
+    assert rows[0][4] == "Prompt" and [row[4] for row in rows[1:]] == ["And on Mondays?", "What is the login timeout?"]
