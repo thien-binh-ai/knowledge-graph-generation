@@ -142,7 +142,12 @@ remote "docker compose pull --quiet" || show_failure "pull"
 # The new api image carries the Alembic scripts. When the database is behind them, it is backed up first
 # (pg_dump into DEPLOY_PATH/backups, the last MIGRATION_BACKUPS kept), then upgraded to head.
 echo "==> Database migrations"
-remote "docker compose up -d --wait db" || show_failure "database did not become healthy"
+# The database service was renamed from db (container certabot2.0-db) to postgres-certabot2.0. The old container
+# holds the pgdata volume and port 5433, so it is stopped cleanly (shutdown checkpoint) before the new one
+# starts on the same volume. The alias `db` keeps the old api and worker connected until step 7 replaces them.
+remote "if docker container inspect certabot2.0-db >/dev/null 2>&1; then docker stop -t 60 certabot2.0-db >/dev/null && docker rm certabot2.0-db >/dev/null && echo 'stopped the old certabot2.0-db container'; fi" \
+  || show_failure "cannot stop the old certabot2.0-db container"
+remote "docker compose up -d --wait postgres-certabot2.0" || show_failure "database did not become healthy"
 alembic_rev() {  # the revision ids printed by `alembic <cmd>`, e.g. "0010"; empty on a fresh database
   local out
   out="$(remote "docker compose run --rm --no-deps -T migrate alembic $1 2>/dev/null")" || return 1
@@ -159,7 +164,7 @@ else
   if [ -n "$current" ]; then
     backup="backups/kg-$(date -u +%Y%m%dT%H%M%SZ)-${current// /_}.dump"
     echo "backing up the database to $DEPLOY_PATH/$backup"
-    remote "mkdir -p backups && umask 077 && docker compose exec -T db pg_dump -U kg -d kg -Fc > $backup.tmp && mv $backup.tmp $backup" \
+    remote "mkdir -p backups && umask 077 && docker compose exec -T postgres-certabot2.0 pg_dump -U kg -d kg -Fc > $backup.tmp && mv $backup.tmp $backup" \
       || { remote "rm -f $backup.tmp" || true; show_failure "database backup failed; no migration was run"; }
     keep="${MIGRATION_BACKUPS:-5}"
     remote "ls -1t backups/kg-*.dump | tail -n +$(( keep + 1 )) | xargs -r rm -f" || true

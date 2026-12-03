@@ -134,19 +134,19 @@ start_db() {
     done
   fi
 
-  docker compose up -d db silo silo-init
+  docker compose up -d postgres-certabot2.0 silo silo-init
   wait_for_port 5433 "Postgres" 15
 }
 
 stop_db() {
   echo -e "${CYAN}==> Stopping PostgreSQL container...${RESET}"
-  docker compose stop db silo 2>/dev/null || true
+  docker compose stop postgres-certabot2.0 silo 2>/dev/null || true
 }
 
 reset_db() {
   echo -e "${YELLOW}==> Resetting database (wiping volume and recreating)...${RESET}"
-  docker compose down -v db 2>/dev/null || true
-  docker compose up -d db
+  docker compose down -v postgres-certabot2.0 2>/dev/null || true
+  docker compose up -d postgres-certabot2.0
   wait_for_port 5433 "Postgres" 15
   run_migrations
 }
