@@ -131,3 +131,34 @@ export interface AuthUser {
   username: string
   role: AuthRole
 }
+
+export interface PromptRecord {
+  id: string
+  text: string
+  created_at: string
+  conversation_id: string
+  conversation_title: string
+  user_id: string
+  username: string | null
+  reply_text: string | null
+  reply_status: string | null
+}
+
+export interface PromptUser {
+  user_id: string
+  username: string | null
+  prompts: number
+}
+
+export interface PromptPage {
+  total: number
+  prompts: PromptRecord[]
+  users: PromptUser[]
+}
+
+export interface PromptFilter {
+  q?: string
+  userId?: string
+  dateFrom?: string
+  dateTo?: string
+}

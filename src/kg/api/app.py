@@ -2,7 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import Engine, create_engine
 
-from kg.api import auth, chat, conversations, documents, graph, mapping, review
+from kg.api import auth, chat, conversations, documents, graph, mapping, prompts, review
 from kg.shared.errors import NotFound, Rejected
 from kg.shared.settings import DATABASE_URL
 
@@ -10,7 +10,7 @@ from kg.shared.settings import DATABASE_URL
 def create_app(engine: Engine | None = None) -> FastAPI:
     app = FastAPI(title="kg")
     app.state.engine = engine or create_engine(DATABASE_URL)
-    for module in (auth, documents, review, mapping, graph, chat, conversations):
+    for module in (auth, documents, review, mapping, graph, chat, conversations, prompts):
         app.include_router(module.router)
 
     @app.get("/health")

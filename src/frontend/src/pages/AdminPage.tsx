@@ -5,6 +5,7 @@ import { clearAuthSession, getAuthToken, getMe, logout } from '../api'
 import { DocumentManager } from '../components/DocumentManager'
 import { GraphExplorer } from '../components/GraphExplorer'
 import { Navbar } from '../components/Navbar'
+import { PromptTracking } from '../components/PromptTracking'
 import { ReviewQueue } from '../components/ReviewQueue'
 import { useI18n } from '../i18n'
 import { AuthUser, DocumentRecord } from '../types'
@@ -151,6 +152,7 @@ export const AdminPage: React.FC<AdminPageProps> = ({ showToast }) => {
           <Route index element={documentsView} />
           <Route path="documents" element={documentsView} />
           <Route path="graph" element={<GraphExplorer showToast={showToast} />} />
+          <Route path="prompts" element={<PromptTracking showToast={showToast} />} />
           <Route path="*" element={<Navigate to="/admin" replace />} />
         </Routes>
       </main>

@@ -8,6 +8,8 @@ import {
   HeldOutResponse,
   LogEntry,
   MapRequest,
+  PromptFilter,
+  PromptPage,
 } from './types'
 
 const AUTH_TOKEN_KEY = 'kg_auth_token'
@@ -300,6 +302,41 @@ export async function deleteConversation(conversationId: string, userId: string)
     'DELETE',
     `/conversations/${encodeURIComponent(conversationId)}?user_id=${encodeURIComponent(userId)}`
   )
+}
+
+// 3d. Prompt tracking (ADMIN): every user prompt sent to the Assistant chat
+function promptQuery(filter: PromptFilter): URLSearchParams {
+  const qs = new URLSearchParams()
+  if (filter.q?.trim()) qs.set('q', filter.q.trim())
+  if (filter.userId) qs.set('user_id', filter.userId)
+  if (filter.dateFrom) qs.set('date_from', filter.dateFrom)
+  if (filter.dateTo) qs.set('date_to', filter.dateTo)
+  return qs
+}
+
+export async function listPrompts(filter: PromptFilter = {}, limit = 50, offset = 0): Promise<PromptPage> {
+  const qs = promptQuery(filter)
+  qs.set('limit', String(limit))
+  qs.set('offset', String(offset))
+  return request<PromptPage>('GET', `/prompts?${qs.toString()}`)
+}
+
+// The Excel file comes as a blob so the token stays in the header, never in a URL
+export async function downloadPromptsExcel(filter: PromptFilter = {}): Promise<void> {
+  const headers: Record<string, string> = {}
+  const token = getAuthToken()
+  if (token) headers['Authorization'] = `Bearer ${token}`
+  const response = await fetch(`${apiBaseUrl}/prompts/export.xlsx?${promptQuery(filter).toString()}`, { headers })
+  if (!response.ok) throw new Error(`HTTP ${response.status} ${response.statusText}`)
+  const match = /filename="([^"]+)"/.exec(response.headers.get('content-disposition') || '')
+  const url = URL.createObjectURL(await response.blob())
+  const a = document.createElement('a')
+  a.href = url
+  a.download = match?.[1] ?? 'prompts.xlsx'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export async function pingBackend(): Promise<boolean> {
