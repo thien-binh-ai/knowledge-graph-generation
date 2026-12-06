@@ -39,5 +39,5 @@ class HarnessCritic(Critic):
 def build(intake, embedder, scorer, llm, edge_llm=None) -> HarnessCritic:
     from kg.harness.chat_models import chat_model
 
-    return HarnessCritic(intake, embedder, scorer, llm, Harness("critic", chat_model(settings.CHECK_CLAUDE_MODEL)),
+    return HarnessCritic(intake, embedder, scorer, llm, Harness("critic", chat_model(settings.CHECK_MODEL)),
                          edge_llm)

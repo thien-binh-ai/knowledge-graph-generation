@@ -90,15 +90,17 @@ jobs:
       - name: Build the server's .env from the secrets
         env:
           SECRETS: ${{ toJSON(secrets) }}
+          ANTHROPIC_KEY_CHECK: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           umask 077
+          [ -n "$ANTHROPIC_KEY_CHECK" ] || { echo "::error::Add the secret ANTHROPIC_API_KEY"; exit 1; }
           d="$RUNNER_TEMP/deploy"; mkdir -p "$d"
           printf '%s' "$SECRETS" | jq -r '
             to_entries[]
-            | select(.key != "github_token" and (.key | test("^(JUMP|DEPLOY|TARGET)_") | not))
+            | select(.key != "github_token" and .key != "ANTHROPIC_API_KEY" and (.key | test("^(JUMP|DEPLOY|TARGET)_") | not))
             | select(.value | test("\n") | not)
             | "\(.key)=\(.value)"' | sort > "$d/app.env"
-          for k in POSTGRES_PASSWORD SILO_USER SILO_PASSWORD ANTHROPIC_API_KEY; do
+          for k in POSTGRES_PASSWORD SILO_USER SILO_PASSWORD; do
             grep -q "^${k}=." "$d/app.env" || { echo "::error::Add the secret $k"; exit 1; }
           done
           echo "app settings: $(wc -l < "$d/app.env" | tr -d ' ') ($(cut -d= -f1 "$d/app.env" | tr '\n' ' '))"
@@ -131,6 +133,7 @@ jobs:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || vars.DEPLOY_PATH || 'certabot2.0' }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GITHUB_SHA: ${{ github.sha }}
           ENV_FILE: ${{ runner.temp }}/deploy/app.env
         run: ./deploy.sh

@@ -8,6 +8,7 @@ import {
   HeldOutResponse,
   LogEntry,
   MapRequest,
+  UsageSummary,
 } from './types'
 
 const AUTH_TOKEN_KEY = 'kg_auth_token'
@@ -153,6 +154,11 @@ async function request<T>(
     }
     throw err
   }
+}
+
+// Token meter (admin)
+export async function getUsage(hours = 24): Promise<UsageSummary> {
+  return request<UsageSummary>('GET', `/usage?hours=${hours}`)
 }
 
 // 1. Documents

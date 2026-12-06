@@ -139,13 +139,13 @@ _JUDGE = (
 )
 
 
-def judge_relations(pages: list[str], rels: list[dict], workers: int = 8, model: str = settings.CHECK_CLAUDE_MODEL
+def judge_relations(pages: list[str], rels: list[dict], workers: int = 8, model: str = settings.CHECK_MODEL
                     ) -> list[dict]:
     from concurrent.futures import ThreadPoolExecutor
 
-    from kg.semantic.llm_anthropic import AnthropicLlm
+    from kg.semantic.llm_factory import make_llm
 
-    llm = AnthropicLlm(model=model)
+    llm = make_llm(model, settings.GENERATOR_EFFORT, agent="eval")
 
     def one(rel: dict) -> dict:
         user = (f"Relation: \"{rel['source']}\" --{rel['type']}--> \"{rel['target']}\"\n"
@@ -232,7 +232,8 @@ def score(pdf: Path, engine, details: bool, relations: bool, regrade: float = 0.
             import random
 
             sample = random.Random(0).sample(rels, max(1, round(len(rels) * regrade))) if rels else []
-            again = [v for v in judge_relations(pages, sample, model="claude-opus-5-5") if v["correct"] is not None]
+            again = [v for v in judge_relations(pages, sample, model=settings.REGRADE_MODEL)
+                     if v["correct"] is not None]
             result["opus_regrade"] = round(sum(v["correct"] for v in again) / len(again), 4) if again else None
         if labels:
             result["labels"] = against_labels(rels, labels)

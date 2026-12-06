@@ -20,3 +20,11 @@ eval/labels/
 # local outputs and docs, not part of the repo
 Claude outputs/
 docs/
+
+# vps-prod skill credentials
+.claude/skills/vps-prod/vps-prod.env
+
+# local dev artifacts
+*.pid
+*.tsbuildinfo
+.claude/

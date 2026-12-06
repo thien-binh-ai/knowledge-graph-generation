@@ -63,5 +63,5 @@ class HarnessGenerator(LlmGenerator):
 def build(llm, graph, embedder) -> HarnessGenerator:
     from kg.harness.chat_models import chat_model
 
-    model = chat_model(settings.CLAUDE_MODEL, effort=settings.CLAUDE_EFFORT, timeout=300)
+    model = chat_model(settings.GENERATOR_MODEL, effort=settings.GENERATOR_EFFORT, timeout=300)
     return HarnessGenerator(llm, Harness("generator", model, max_steps=10), graph, embedder)

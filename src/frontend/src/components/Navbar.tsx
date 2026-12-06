@@ -19,6 +19,7 @@ import { getApiBaseUrl, pingBackend, setApiBaseUrl } from '../api'
 import { useI18n } from '../i18n'
 import { applyThemePreference, getThemePreference, ThemePreference } from '../theme'
 import { AuthUser } from '../types'
+import { TokenMeter } from './TokenMeter'
 
 interface NavbarProps {
   heldOutCount?: number
@@ -113,6 +114,8 @@ export const Navbar: React.FC<NavbarProps> = ({ heldOutCount = 0, user, onLogout
         </div>
 
         <div className="header-right">
+          {user?.role === 'ADMIN' && <TokenMeter />}
+
           <Link to="/user" className="nav-ghost-link" title={t('nav.openUserChat')}>
             <MessageSquare size={14} />
             <span>{t('nav.userChat')}</span>

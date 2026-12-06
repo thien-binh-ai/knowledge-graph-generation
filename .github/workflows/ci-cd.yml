@@ -1,8 +1,9 @@
 name: CI/CD Pipeline
 
-#   push to main   -> test, build and push the images to GHCR (tags `latest` and `sha-<commit>`)
-#   manual run     -> the same
-# A tag v* does not run this pipeline: deploy.yml deploys the images main already built for that commit.
+#   push to main   -> test, build and push the images to GHCR (tag `latest`)
+#   push a tag v*  -> build and push the images from that tag (`latest` + `<tag>`); no tests (main tested them)
+#   manual run     -> test, build and push the images to GHCR (tag `latest`)
+# Deployment runs directly on the server (`docker compose pull && docker compose up -d --remove-orphans`).
 on:
   push:
     branches: [main]
@@ -19,6 +20,8 @@ jobs:
   # ===========================================================================================================
   test:
     name: Test & Validate (CI)
+    # a tag builds code main already tested: no second test run
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -65,14 +68,15 @@ jobs:
   build:
     name: Build & Push ${{ matrix.service }} (CD)
     needs: test
+    # on a tag push test is skipped; build still runs (a skipped `needs` would otherwise skip it too)
+    if: ${{ !cancelled() && !failure() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       packages: write
     strategy:
-      # one image failing (a network error) does not cancel the others; a rerun rebuilds only the failed one
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - service: api
@@ -94,18 +98,11 @@ jobs:
 
       - uses: docker/setup-buildx-action@v4
 
-      # ghcr.io sometimes drops the connection (`Get "https://ghcr.io/v2/": EOF`): retry before failing the job
-      - name: Log in to ghcr.io (with retries)
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          for i in 1 2 3 4 5 6; do
-            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin && exit 0
-            echo "::warning::docker login ghcr.io failed (try $i of 6), retrying in $((i * 10))s"
-            sleep $((i * 10))
-          done
-          echo "::error::Cannot log in to ghcr.io after 6 tries: check https://www.githubstatus.com"
-          exit 1
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: docker/build-push-action@v7
         with:
@@ -113,13 +110,12 @@ jobs:
           build-args: |
             EXTRAS=${{ matrix.extras }}
           push: true
-          # `latest` for a manual deploy; `sha-<commit>` is what a tag deploy of this commit picks up
+          # `latest` is what the server pulls; a tag push also stamps the version (v1.2.0) for tracing and rollback
           tags: |
             ${{ steps.image.outputs.prefix }}/${{ matrix.service }}:latest
-            ${{ steps.image.outputs.prefix }}/${{ matrix.service }}:sha-${{ github.sha }}
+            ${{ startsWith(github.ref, 'refs/tags/') && format('{0}/{1}:{2}', steps.image.outputs.prefix, matrix.service, github.ref_name) || '' }}
           # links the package to this repository, so GITHUB_TOKEN can push to it (its name is not the repo's)
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
-

@@ -39,4 +39,4 @@ class HarnessSameNodeJudge(LlmSameNodeJudge):
 def build(llm) -> HarnessSameNodeJudge:
     from kg.harness.chat_models import chat_model
 
-    return HarnessSameNodeJudge(llm, Harness("judge", chat_model(settings.CHECK_CLAUDE_MODEL), _SYSTEM, max_steps=4))
+    return HarnessSameNodeJudge(llm, Harness("judge", chat_model(settings.CHECK_MODEL), _SYSTEM, max_steps=4))

@@ -14,7 +14,7 @@ made one verify run take ~25 s with the agent harness and ~2-10 s here.
 import json
 
 from kg.api.verify_result import Branch, Leaf, VerifyResult, quote_problems
-from kg.semantic.llm_anthropic import AnthropicLlm
+from kg.semantic.llm_factory import make_llm
 from kg.shared import settings
 
 HIER = ("has-level", "has-type", "part-of")
@@ -92,7 +92,7 @@ def verify(graph, target_id: str, message: str, llm=None) -> VerifyResult:
     if not numbered:
         return VerifyResult(target_id=target_id, tree=Branch(op="and", children=[], result="unknown"),
                             result="unknown")
-    llm = llm or AnthropicLlm(model=settings.CHECK_CLAUDE_MODEL, effort="low")
+    llm = llm or make_llm(settings.CHAT_MODEL, "low", agent="verify")
     listing = "\n".join(f"{c['n']}. [{c['role']}: {c['node']}] {c['text']}" for c in numbered)
     user = f"User's message:\n{message}\n\nConditions:\n{listing}"
     texts: dict[str, list[str]] = {}

@@ -27,6 +27,7 @@ from langgraph.errors import GraphRecursionError
 from pydantic import BaseModel
 
 from kg.harness.skills import skill_texts
+from kg.shared import usage as token_usage
 
 log = logging.getLogger("kg.harness")
 tool_log = logging.getLogger("kg.harness.tools")  # one line per tool call: agent, run, tool, args, result, time
@@ -126,6 +127,13 @@ class Harness:
         finally:
             calls = [c["name"] for m in messages for c in (getattr(m, "tool_calls", None) or [])]
             usage = [m.usage_metadata for m in messages if getattr(m, "usage_metadata", None)]
+            details = [u.get("input_token_details") or {} for u in usage]
+            cache_read = sum(d.get("cache_read", 0) or 0 for d in details)
+            cache_write = sum(d.get("cache_creation", 0) or 0 for d in details)
+            # LangChain's input_tokens already include the cached ones; store them apart, as the SDK reports them
+            token_usage.record(self.name, getattr(self.model, "model", None) or getattr(self.model, "model_name", "") or "",
+                               sum(u.get("input_tokens", 0) for u in usage) - cache_read - cache_write,
+                               sum(u.get("output_tokens", 0) for u in usage), cache_read, cache_write)
             log.info("agent=%s run=%s outcome=%s steps=%d tools=%s in_tokens=%d out_tokens=%d seconds=%.1f",
                      self.name, run_id, outcome, sum(1 for m in messages if m.type == "ai"), ",".join(calls),
                      sum(u.get("input_tokens", 0) for u in usage), sum(u.get("output_tokens", 0) for u in usage),

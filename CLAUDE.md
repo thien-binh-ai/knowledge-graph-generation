@@ -55,10 +55,13 @@ Never commit `.env` to version control. Configuration is loaded automatically by
 # PostgreSQL connection (defaults to port 5433 to prevent local macOS conflicts)
 DATABASE_URL=postgresql+psycopg://kg:kg@localhost:5433/kg
 
-# LLM & Embedding provider
-ANTHROPIC_BASE_URL=https://...
+# LLM provider keys (fill the ones you use) and one model per role, written provider:model
 ANTHROPIC_API_KEY=sk-...
-KG_LLM_MODEL=qwen2.5:14b-instruct
+OPENAI_API_KEY=
+GEMINI_API_KEY=
+KG_GENERATOR_MODEL=anthropic:claude-opus-5.5
+KG_CHECK_MODEL=gemini:gemini-2.5-flash
+KG_OCR_MODEL=openai:gpt-4o-mini
 
 # Auto approve held-out drafts without human review
 KG_AUTO_APPROVE=true

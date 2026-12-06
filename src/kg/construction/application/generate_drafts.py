@@ -49,6 +49,11 @@ def generate_drafts(uow: ConstructionUnitOfWork, intake, graph, embedder: Embedd
     vectors = embedder.embed([" ".join(p["text"] for p in chunk) for _, chunk in chunks]) if chunks else []
     roots_of = [graph.nearest_active_roots(v, 20) for v in vectors]
 
+    def running() -> bool:  # the document may be deleted while this long call runs (P14 cancels the batch)
+        with uow:
+            b = uow.batches.get(batch_id)
+        return b is not None and b.state == "Running"
+
     def draft(i: int, earlier: list[dict]):
         roots = [{k: r[k] for k in ("id", "name", "type")} for r in roots_of[i]]
         return generator.generate(system_prompt, chunks[i][1], roots + earlier)
@@ -58,6 +63,8 @@ def generate_drafts(uow: ConstructionUnitOfWork, intake, graph, embedder: Embedd
     first = draft(0, []) if chunks else ([], [])
     rest: list = []
     if len(chunks) > 1:
+        if not running():  # checked on this thread only: the pool threads must not share the unit of work
+            raise Rejected("batch cancelled")  # skip the remaining LLM calls
         seen = [{"id": f"c0:{n.get('key', n.get('name'))}", "name": n["name"], "type": n["type"]} for n in first[0]]
         with ThreadPoolExecutor(max_workers=settings.GENERATE_PARALLEL) as pool:
             rest = list(pool.map(lambda i: draft(i, seen), range(1, len(chunks))))
@@ -76,6 +83,9 @@ def generate_drafts(uow: ConstructionUnitOfWork, intake, graph, embedder: Embedd
             edges.append((e, scope))
 
     with uow:
+        current = uow.batches.get(batch_id)
+        if current is None or current.state != "Running":
+            raise Rejected("batch cancelled")  # drafts saved now would keep running after the cancel
         draft_ids = {}
         for key, (candidate, scope) in nodes.items():
             d = NodeDraft.generate(new_id(), batch_id, batch.document_id, batch.version_number, candidate, scope)

@@ -85,6 +85,7 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://kg:${POSTGRES_PASSWORD}@postgres-certabot2.0:5432/kg
       SILO_ENDPOINT: http://silo:9000
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s
@@ -105,7 +106,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://kg:${POSTGRES_PASSWORD}@postgres-certabot2.0:5432/kg
       SILO_ENDPOINT: http://silo:9000
-      KG_LLM_BASE_URL: ${KG_LLM_BASE_URL:-http://host.docker.internal:11434/v1}  # only for KG_LLM_PROVIDER=openai
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      KG_PROVIDER_OLLAMA_BASE_URL: ${KG_PROVIDER_OLLAMA_BASE_URL:-http://host.docker.internal:11434/v1}  # ollama:<model> from the container
       HF_HOME: /models
     extra_hosts: ["host.docker.internal:host-gateway"]  # Linux has no host.docker.internal by default
     volumes: ["models:/models"]  # Hugging Face model cache survives restarts

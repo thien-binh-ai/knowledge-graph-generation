@@ -131,3 +131,23 @@ export interface AuthUser {
   username: string
   role: AuthRole
 }
+
+export interface UsageTotals {
+  input_tokens: number
+  output_tokens: number
+  cache_read: number
+  cache_write: number
+  calls: number
+  cost_usd: number
+}
+
+export interface UsageAgent extends UsageTotals {
+  agent: string
+  models: string[]
+}
+
+export interface UsageSummary {
+  hours: number
+  total: UsageTotals & { unpriced_tokens: number }
+  by_agent: UsageAgent[]
+}

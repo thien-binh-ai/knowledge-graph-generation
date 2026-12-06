@@ -32,7 +32,7 @@ from kg.intake.infrastructure.sql_repository import SqlIntakeUnitOfWork
 from kg.intake.public import IntakeQueries
 from kg.mapping.application.map_input import map_input, warm_up
 from kg.mapping.infrastructure.sql_repository import SqlMappingUnitOfWork
-from kg.shared import outbox, settings
+from kg.shared import outbox, settings, usage
 
 log = logging.getLogger("kg.worker")
 
@@ -130,18 +130,16 @@ def real_agents() -> Agents:
     from kg.mapping.infrastructure.signal_extractor_llm import LlmSignalExtractor
     from kg.semantic.bertscore_local import LocalBertScorer
     from kg.semantic.embedder_st import SentenceTransformerEmbedder
-    from kg.semantic.llm_openai_compat import OpenAICompatLlm
 
     engine = create_engine(settings.DATABASE_URL)
-    from kg.semantic.llm_anthropic import AnthropicLlm
-    from kg.semantic.ocr_anthropic import AnthropicOcr
+    from kg.semantic.llm_factory import make_llm, make_ocr
 
-    anthropic = settings.LLM_PROVIDER == "anthropic"
-    llm = AnthropicLlm() if anthropic else OpenAICompatLlm()  # Agent 1
-    check_llm = AnthropicLlm(model=settings.CHECK_CLAUDE_MODEL) if anthropic else llm  # Agent 2 checks, merge judge
+    # every role takes any provider's model (settings: KG_*_MODEL = provider:model)
+    llm = make_llm(settings.GENERATOR_MODEL, settings.GENERATOR_EFFORT, agent="generator")  # Agent 1
+    check_llm = make_llm(settings.CHECK_MODEL, settings.GENERATOR_EFFORT, agent="check")  # Agent 2 checks, merge judge
     # Agent 2's relation checks; node checks keep check_llm (critic.py)
-    edge_llm = AnthropicLlm(model=settings.CRITIC_CLAUDE_MODEL, effort=settings.CRITIC_EFFORT) if anthropic else llm
-    extractor_llm = AnthropicLlm(model=settings.EXTRACTOR_CLAUDE_MODEL, effort=None) if anthropic else llm
+    edge_llm = make_llm(settings.CRITIC_MODEL, settings.CRITIC_EFFORT, agent="critic")
+    extractor_llm = make_llm(settings.EXTRACTOR_MODEL, None, agent="mapper")
     embedder = SentenceTransformerEmbedder()
     intake, graph, scorer, deep = IntakeQueries(engine), GraphQueries(engine), LocalBertScorer(), settings.DEEP_AGENTS
     if deep:
@@ -155,8 +153,8 @@ def real_agents() -> Agents:
         else Critic(intake, embedder, scorer, check_llm, edge_llm),
         harness_judge.build(check_llm) if "judge" in deep else LlmSameNodeJudge(check_llm),
         harness_mapper.build(extractor_llm, graph, embedder) if "mapper" in deep else LlmSignalExtractor(extractor_llm),
-        AnthropicOcr() if anthropic else None,
-        AnthropicLlm(model=settings.CHECK_CLAUDE_MODEL, effort=None) if anthropic else llm,
+        make_ocr(settings.OCR_MODEL),
+        make_llm(settings.CHECK_MODEL, None, agent="communities"),
     )
     for name in ("generator", "critic", "judge", "mapper"):
         log.info("agent=%s mode=%s", name, "harness" if name in deep else "json")
@@ -206,6 +204,7 @@ def main() -> None:
     # the default pool (5 + 10) ran out with 8 lanes and failed events with pool timeouts
     lanes = settings.WORKER_CONCURRENCY + settings.MAPPING_CONCURRENCY
     engine = create_engine(settings.DATABASE_URL, pool_size=3 * lanes, max_overflow=lanes, pool_pre_ping=True)
+    usage.configure(engine)  # token meter: every LLM call of this process is recorded
     agents = real_agents()
     table = handlers(engine, agents)
     threading.Thread(target=_warm_up, args=(GraphQueries(engine), agents.embedder), daemon=True).start()

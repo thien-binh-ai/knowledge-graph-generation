@@ -29,5 +29,5 @@ class HarnessSignalExtractor(LlmSignalExtractor):
 def build(llm, graph, embedder) -> HarnessSignalExtractor:
     from kg.harness.chat_models import chat_model
 
-    model = chat_model(settings.EXTRACTOR_CLAUDE_MODEL, max_tokens=2000, timeout=30)
+    model = chat_model(settings.EXTRACTOR_MODEL, max_tokens=2000, timeout=30)
     return HarnessSignalExtractor(llm, Harness("mapper", model, _SYSTEM, max_steps=3), graph, embedder)
