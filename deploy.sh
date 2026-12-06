@@ -7,7 +7,22 @@
 #
 # Other application secrets remain in ENV_FILE and are uploaded to the server.
 #
-# Requires: sshpass, ssh, docker compose on the server.
+# On the server, in DEPLOY_PATH: write docker-compose.yml and .env, docker login ghcr.io, docker compose pull,
+# back up the database and run the migrations when the new image has some, docker compose up -d, wait until
+# every service is healthy.
+#
+# Usage: ./deploy.sh
+# Reads from the environment:
+#   JUMP_HOST, JUMP_USER, JUMP_PASSWORD, JUMP_PORT (22)        login 1 (leave JUMP_HOST empty for none)
+#   DEPLOY_HOST, DEPLOY_USER, DEPLOY_PASSWORD, DEPLOY_PORT (22) login 2
+#   DEPLOY_PATH                                                folder on the server (relative = under ~)
+#   GHCR_USER, GHCR_TOKEN                                      registry login (token with read:packages)
+#   ENV_FILE                                                   the app's .env for the server (default .env.production)
+#   KNOWN_HOSTS                                                pinned host keys (hosts not listed: trust on first use)
+#   MIGRATION_BACKUPS                                          database backups kept on the server (default 5)
+#   HEALTH_TIMEOUT                                             seconds to wait for healthy services (default 900;
+#                                                              the worker downloads its models on first start)
+# Needs sshpass. Passwords are handed to sshpass through files (mode 600), never on a command line.
 
 set -euo pipefail
 
@@ -261,17 +276,43 @@ echo "==> Pulling images"
 remote_compose "docker compose pull --quiet" ||
   show_failure "pull"
 
-# --- 7. Database and migrations -----------------------------------------------
-
-echo "==> Starting database"
-
-remote_compose "docker compose up -d --wait db" ||
-  show_failure "database did not become healthy"
-
-echo "==> Running migrations"
-
-remote_compose "docker compose run --rm migrate" ||
-  show_failure "migration failed; services were not restarted"
+# --- 7. Database and migrations, before anything restarts; on failure the old containers keep running ------
+# The new api image carries the Alembic scripts. When the database is behind them, it is backed up first
+# (pg_dump into DEPLOY_PATH/backups, the last MIGRATION_BACKUPS kept), then upgraded to head.
+echo "==> Database migrations"
+# The database service was renamed from db (container certabot2.0-db) to postgres-certabot2.0. The old container
+# holds the pgdata volume and port 5433, so it is stopped cleanly (shutdown checkpoint) before the new one
+# starts on the same volume. The alias `db` keeps the old api and worker connected until step 8 replaces them.
+remote "if docker container inspect certabot2.0-db >/dev/null 2>&1; then docker stop -t 60 certabot2.0-db >/dev/null && docker rm certabot2.0-db >/dev/null && echo 'stopped the old certabot2.0-db container'; fi" \
+  || show_failure "cannot stop the old certabot2.0-db container"
+remote_compose "docker compose up -d --wait postgres-certabot2.0" || show_failure "database did not become healthy"
+alembic_rev() {  # the revision ids printed by `alembic <cmd>`, e.g. "0010"; empty on a fresh database
+  local out
+  out="$(remote_compose "docker compose run --rm --no-deps -T migrate alembic $1 2>/dev/null")" || return 1
+  printf '%s\n' "$out" | awk '/^[0-9A-Za-z_]+( \([a-z, ]+\))?$/ {print $1}' | sort | tr '\n' ' ' | sed 's/ $//'
+}
+current="$(alembic_rev current)" || show_failure "cannot read the database revision (alembic current)"
+head="$(alembic_rev heads)" || show_failure "cannot read the migration head (alembic heads)"
+[ -n "$head" ] || show_failure "no migration head found in the api image"
+echo "database at: ${current:-none (empty database)}, image head: $head"
+backup=""
+if [ "$current" = "$head" ]; then
+  echo "database is up to date: no migration to run"
+else
+  if [ -n "$current" ]; then
+    backup="backups/kg-$(date -u +%Y%m%dT%H%M%SZ)-${current// /_}.dump"
+    echo "backing up the database to $DEPLOY_PATH/$backup"
+    remote_compose "mkdir -p backups && umask 077 && docker compose exec -T postgres-certabot2.0 pg_dump -U kg -d kg -Fc > $backup.tmp && mv $backup.tmp $backup" \
+      || { remote "rm -f $backup.tmp" || true; show_failure "database backup failed; no migration was run"; }
+    keep="${MIGRATION_BACKUPS:-5}"
+    remote "ls -1t backups/kg-*.dump | tail -n +$(( keep + 1 )) | xargs -r rm -f" || true
+  fi
+  remote_compose "docker compose run --rm -T migrate" \
+    || show_failure "migration failed; nothing was restarted${backup:+ (backup: $DEPLOY_PATH/$backup)}"
+  after="$(alembic_rev current)" || true
+  [ "$after" = "$head" ] || show_failure "database at ${after:-none} after the migration, expected $head"
+  echo "database migrated: ${current:-none} -> $after"
+fi
 
 # --- 8. Start services --------------------------------------------------------
 
