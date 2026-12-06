@@ -325,15 +325,15 @@ def compose(reply: Reply, actions: list[dict], question: str = "", verified: lis
 
 
 def _fast_llm():
-    from kg.semantic.llm_anthropic import AnthropicLlm
+    from kg.semantic.llm_factory import make_llm
 
-    return AnthropicLlm(model=settings.CHECK_CLAUDE_MODEL, effort=None)
+    return make_llm(settings.CHAT_MODEL, None, agent="chat")
 
 
 def _model():
     from kg.harness.chat_models import chat_model  # deepagents is heavy; load it on the first chat, not at import
 
-    return chat_model(settings.CHECK_CLAUDE_MODEL, effort="low", timeout=120)
+    return chat_model(settings.CHAT_MODEL, effort="low", timeout=120)
 
 
 def _tools(request: Request, attachment: tuple[str, bytes] | None, message: str = "",

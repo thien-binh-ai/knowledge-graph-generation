@@ -23,6 +23,7 @@ export default defineConfig({
       '/graph': api,
       '/chat': api,
       '/conversations': api,
+      '/usage': api,
     },
   },
 })

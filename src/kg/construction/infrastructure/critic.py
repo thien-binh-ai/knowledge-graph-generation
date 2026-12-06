@@ -88,7 +88,7 @@ _PROMPT = (
 class Critic:
     def __init__(self, intake, embedder: Embedder, scorer: BertScorer, llm: LlmGateway, edge_llm: LlmGateway = None):
         self._intake, self._embedder, self._scorer, self._llm = intake, embedder, scorer, llm
-        self._edge_llm = edge_llm or llm  # relation checks (KG_CRITIC_CLAUDE_MODEL)
+        self._edge_llm = edge_llm or llm  # relation checks (KG_CRITIC_MODEL)
         self._window_vectors: dict[str, list[float]] = {}  # window text → vector (_embed_windows)
 
     def _span(self, claim: str, document_id: str, version: int, locate: str | None = None,

@@ -366,16 +366,11 @@ def graph_stats(request: Request) -> dict:
 
 
 def community_llm():
-    """The model that writes community summaries: the check model (fast, cheap) or the local endpoint."""
+    """The model that writes community summaries: the check model (fast, cheap), any provider."""
+    from kg.semantic.llm_factory import make_llm
     from kg.shared import settings
 
-    if settings.LLM_PROVIDER == "anthropic":
-        from kg.semantic.llm_anthropic import AnthropicLlm
-
-        return AnthropicLlm(model=settings.CHECK_CLAUDE_MODEL, effort=None)
-    from kg.semantic.llm_openai_compat import OpenAICompatLlm
-
-    return OpenAICompatLlm()
+    return make_llm(settings.CHECK_MODEL, None, agent="communities")
 
 
 @router.get("/communities")
